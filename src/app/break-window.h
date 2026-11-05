@@ -12,7 +12,6 @@
 #include <QMainWindow>
 #include <QProgressBar>
 #include <QPropertyAnimation>
-#include <QPushButton>
 #include <QScreen>
 #include <QSequentialAnimationGroup>
 #include <QString>
@@ -56,6 +55,7 @@ class BreakWindow : public QMainWindow {
  signals:
   void lockScreenRequested();
   void exitForceBreakRequested();
+  void pauseMediaRequested();
 
  private:
   Ui::BreakReminder* ui;
@@ -77,5 +77,4 @@ class BreakWindow : public QMainWindow {
 
   void rebuildMediaLabel();
   void updateMediaVisibility();
-  static void colorizeButton(QPushButton* button, QColor color);
 };

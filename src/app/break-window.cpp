@@ -32,7 +32,6 @@
 #include <Qt>
 #include <algorithm>
 
-#include "config.h"
 #include "core/break-windows.h"
 #include "lib/utils.h"
 #include "ui_break-window.h"
@@ -94,23 +93,29 @@ BreakWindow::BreakWindow(BreakWindowData data, QWidget* parent)
   hoverColor.setAlpha(40);
   ui->buttons->setStyleSheet(
       ui->buttons->styleSheet().replace("#aaaaaaaa", hoverColor.name(QColor::HexArgb)));
-  colorizeButton(ui->lockScreen, data.theme.messageColor);
-  colorizeButton(ui->exitForceBreak, data.theme.messageColor);
+  // The glyphs are rich-text QLabels nested inside the buttons; let clicks and
+  // hover fall through to the button underneath.
+  ui->lockScreenIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
+  ui->exitForceBreakIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
+  ui->pauseMediaIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
   ui->lockScreenGroup->setVisible(false);
   ui->exitForceBreakGroup->setVisible(false);
+  ui->pauseMediaGroup->setVisible(false);
   connect(ui->lockScreen, &QPushButton::pressed, this,
           &BreakWindow::lockScreenRequested);
   connect(ui->exitForceBreak, &QPushButton::pressed, this,
           &BreakWindow::exitForceBreakRequested);
+  connect(ui->pauseMedia, &QPushButton::pressed, this,
+          &BreakWindow::pauseMediaRequested);
 
   ui->postponeLabel->setVisible(false);
 
   m_progressAnim = new QPropertyAnimation(ui->progressBar, "value", this);
   m_totalSeconds = data.totalSeconds;
 
-  int baseDuration = data.theme.flashAnimationDuration;
+  int baseDuration = data.flashAnimationDuration;
   if (baseDuration <= 0) {
-    setColor(data.theme.mainBackground);
+    setColor(data.theme.background);
     return;
   }
   auto* bgAnimGroup = new QSequentialAnimationGroup(this);
@@ -119,17 +124,17 @@ BreakWindow::BreakWindow(BreakWindowData data, QWidget* parent)
   // Flash burst
   for (int i = 0; i < flashCount; ++i) {
     auto* flash = new QPropertyAnimation(this, "color");
-    flash->setStartValue(data.theme.highlightBackground);
-    flash->setEndValue(data.theme.mainBackground);
+    flash->setStartValue(data.theme.flash);
+    flash->setEndValue(data.theme.background);
     flash->setDuration(baseDuration);
     bgAnimGroup->addAnimation(flash);
   }
 
   // Fade to semi-transparent quiet state
-  QColor quietColor = data.theme.mainBackground;
+  QColor quietColor = data.theme.background;
   quietColor.setAlphaF(quietColor.alphaF() * 0.5);
   auto* fadeOut = new QPropertyAnimation(this, "color");
-  fadeOut->setStartValue(data.theme.mainBackground);
+  fadeOut->setStartValue(data.theme.background);
   fadeOut->setEndValue(quietColor);
   fadeOut->setDuration(500);
   bgAnimGroup->addAnimation(fadeOut);
@@ -140,7 +145,7 @@ BreakWindow::BreakWindow(BreakWindowData data, QWidget* parent)
   // Fade back to prepare for next flash burst
   auto* fadeIn = new QPropertyAnimation(this, "color");
   fadeIn->setStartValue(quietColor);
-  fadeIn->setEndValue(data.theme.mainBackground);
+  fadeIn->setEndValue(data.theme.background);
   fadeIn->setDuration(300);
   bgAnimGroup->addAnimation(fadeIn);
 
@@ -231,13 +236,12 @@ void BreakWindow::updateMediaVisibility() {
 }
 
 void BreakWindow::showButtons(AbstractBreakWindows::Buttons buttons, bool show) {
-  // Lock screen is not supported on Flatpak
-#ifndef LINUX_DIST_FLATPAK
   if (buttons.testFlag(AbstractBreakWindows::Button::LockScreen))
     ui->lockScreenGroup->setVisible(show);
-#endif
   if (buttons.testFlag(AbstractBreakWindows::Button::ExitForceBreak))
     ui->exitForceBreakGroup->setVisible(show);
+  if (buttons.testFlag(AbstractBreakWindows::Button::PauseMedia))
+    ui->pauseMediaGroup->setVisible(show);
 }
 
 void BreakWindow::showFullScreen() {
@@ -250,7 +254,7 @@ void BreakWindow::showFullScreen() {
     windowHandle()->setFlag(Qt::WindowTransparentForInput, false);
   }
   if (m_bgAnim) m_bgAnim->stop();
-  setProperty("color", m_data.theme.mainBackground);
+  setProperty("color", m_data.theme.background);
 
   ui->breakLabel->setText(m_data.message.fullScreen);
   ui->progressBar->setVisible(m_data.show.prograssBar);
@@ -274,6 +278,16 @@ void BreakWindow::showFullScreen() {
   resizeAnim->setEndValue(m_waylandWorkaround ? m_screen->availableGeometry()
                                               : m_screen->geometry());
   resizeAnim->setDuration(300);
+#ifdef Q_OS_WINDOWS
+  // A topmost, non-activating window is not treated as a fullscreen window by
+  // the shell: once it covers the screen the taskbar re-raises itself above it,
+  // which undoes a single raise. Re-assert the z-order a few times while the
+  // taskbar settles, then leave it alone.
+  connect(resizeAnim, &QPropertyAnimation::finished, this, [this] {
+    for (int delay : {0, 100, 200, 350, 600, 1000, 1500})
+      QTimer::singleShot(delay, this, &BreakWindow::raise);
+  });
+#endif
   resizeAnim->start();
 
   if (m_bgImageLabel) {
@@ -303,7 +317,7 @@ void BreakWindow::showFlashPrompt() {
   if (m_bgAnim) {
     m_bgAnim->start();
   } else {
-    setColor(m_data.theme.mainBackground);
+    setColor(m_data.theme.background);
   }
 
   ui->breakLabel->setText(m_data.message.prompt);
@@ -378,12 +392,4 @@ void BreakWindow::initSize(QScreen* screen) {
       m_bgImageLabel->hide();
     }
   }
-}
-
-void BreakWindow::colorizeButton(QPushButton* button, QColor color) {
-  auto pixmap = button->icon().pixmap(button->iconSize());
-  auto mask = pixmap.mask();
-  pixmap.fill(color);
-  pixmap.setMask(mask);
-  button->setIcon(pixmap);
 }

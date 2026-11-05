@@ -5,11 +5,13 @@
 #include <QApplication>
 #include <QDir>
 #include <QFontDatabase>
+#include <QLabel>
 #include <QObject>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QStackedWidget>
@@ -88,6 +90,7 @@ class TestScreenshot : public QObject {
     data.show.endTime = true;
     data.show.buttons = true;
     BreakWindow window(data);
+    window.initSize(QApplication::primaryScreen());
     window.setGeometry(0, 0, 800, 600);
     window.show();
     QApplication::processEvents();
@@ -95,9 +98,36 @@ class TestScreenshot : public QObject {
     window.setTime(45, "14:30:00");
     window.setClock("14:29");
     window.showButtons(AbstractBreakWindows::Button::LockScreen |
-                       AbstractBreakWindows::Button::ExitForceBreak);
+                       AbstractBreakWindows::Button::ExitForceBreak |
+                       AbstractBreakWindows::Button::PauseMedia);
+    QTest::qWait(350);  // Let the fullscreen resize animation finish before capture.
     QApplication::processEvents();
     saveScreenshot(&window, "break-window");
+
+    // The fork's Strawberry label and upstream's media controls share the layout.
+    auto* mediaLabel = window.findChild<QLabel*>("mediaLabel");
+    auto* pauseMedia = window.findChild<QPushButton*>("pauseMedia");
+    QVERIFY(mediaLabel);
+    QVERIFY(pauseMedia);
+    window.setMediaInfo("Track title", "Album", "Artist");
+    window.setMediaTime("1:23 / 4:56");
+    window.setMediaPlaylist("3 / 12");
+    QCOMPARE(mediaLabel->text(), "Track title\nAlbum\nArtist\n1:23 / 4:56\n3 / 12");
+    QVERIFY(mediaLabel->isVisible());
+    QVERIFY(pauseMedia->isVisible());
+    QSignalSpy pauseRequested(&window, &BreakWindow::pauseMediaRequested);
+    QTest::mouseClick(pauseMedia, Qt::LeftButton);
+    QCOMPARE(pauseRequested.count(), 1);
+    QApplication::processEvents();
+    saveScreenshot(&window, "break-window-media");
+
+    window.showFlashPrompt();
+    QVERIFY(!mediaLabel->isVisible());
+    QVERIFY(!pauseMedia->isVisible());
+    window.showFullScreen();
+    QVERIFY(mediaLabel->isVisible());
+    window.setMediaInfo("", "", "");
+    QVERIFY(!mediaLabel->isVisible());
   }
 
   void preferenceWindow_data() {
@@ -177,9 +207,9 @@ class TestScreenshot : public QObject {
   }
 
   void headsUpWindow() {
-    auto* window = new HeadsUpWindow(30, prefs->backgroundColor->get(),
-                                     prefs->smallHighlightColor->get(),
-                                     prefs->messageColor->get());
+    auto* window =
+        new HeadsUpWindow(30, prefs->smallBackgroundColor->get(),
+                          prefs->smallFlashColor->get(), prefs->messageColor->get());
     window->setAttribute(Qt::WA_DeleteOnClose, false);
     window->show();
     QApplication::processEvents();

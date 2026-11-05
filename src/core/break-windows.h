@@ -13,28 +13,32 @@
 #include "core/flags.h"
 #include "core/preferences.h"
 
+struct BreakWindowTheme {
+  QColor background;
+  QColor flash;
+  QColor messageColor;
+  QColor countDownColor;
+  QString backgroundImage;
+};
+struct BreakWindowShow {
+  bool prograssBar;
+  bool countdown;
+  bool clock;
+  bool endTime;
+  bool buttons;
+};
+struct BreakWindowMessage {
+  QString prompt;
+  QString fullScreen;
+};
+
 struct BreakWindowData {
   int totalSeconds;
   bool isPostponed = false;
-  struct {
-    QString prompt;
-    QString fullScreen;
-  } message;
-  struct {
-    QColor mainBackground;
-    QColor highlightBackground;
-    QColor messageColor;
-    QColor countDownColor;
-    int flashAnimationDuration;
-    QString backgroundImage;
-  } theme;
-  struct {
-    bool prograssBar;
-    bool countdown;
-    bool clock;
-    bool endTime;
-    bool buttons;
-  } show;
+  int flashAnimationDuration = 0;
+  BreakWindowMessage message;
+  BreakWindowTheme theme;
+  BreakWindowShow show;
 };
 
 class AbstractBreakWindows : public QObject {
@@ -43,6 +47,7 @@ class AbstractBreakWindows : public QObject {
   enum class Button {
     LockScreen = 1 << 0,
     ExitForceBreak = 1 << 1,
+    PauseMedia = 1 << 2,
   };
   Q_DECLARE_FLAGS(Buttons, Button)
   using QObject::QObject;
@@ -64,6 +69,7 @@ class AbstractBreakWindows : public QObject {
  signals:
   void lockScreenRequested();
   void exitForceBreakRequested();
+  void pauseMediaRequested();
   void startBreakRequested();
 };
 
