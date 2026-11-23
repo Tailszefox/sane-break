@@ -30,11 +30,13 @@ class BreakWindows : public AbstractBreakWindows {
   BreakWindows(QObject* parent = nullptr);
   ~BreakWindows() = default;
 
-  void create(BreakType, SanePreferences*, int breakDuration,
-              bool isPostponed = false) override;
+  void create(
+      BreakType, SanePreferences*, int breakDuration, bool isPostponed = false,
+      std::optional<int> secondsFromBreakEndToNextBigBreak = std::nullopt) override;
   void create(BreakWindowData);
-  static BreakWindowData createData(BreakType, SanePreferences*, int breakDuration,
-                                    bool isPostponed = false);
+  static BreakWindowData createData(
+      BreakType, SanePreferences*, int breakDuration, bool isPostponed = false,
+      std::optional<int> secondsFromBreakEndToNextBigBreak = std::nullopt);
   void destroy() override;
   void setTime(int remainingTime) override;
   void showFullScreen() override;

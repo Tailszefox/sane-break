@@ -12,6 +12,7 @@
 #include <QTemporaryFile>
 #include <QTest>
 #include <memory>
+#include <optional>
 
 #include "core/app-states.h"
 #include "core/app.h"
@@ -78,7 +79,8 @@ class DummyBreakWindows : public AbstractBreakWindows {
   Q_OBJECT
  public:
   using AbstractBreakWindows::AbstractBreakWindows;
-  MOCK_METHOD(void, create, (BreakType, SanePreferences*, int, bool), (override));
+  MOCK_METHOD(void, create,
+              (BreakType, SanePreferences*, int, bool, std::optional<int>), (override));
   MOCK_METHOD(void, destroy, (), ());
   MOCK_METHOD(void, setTime, (int), ());
   MOCK_METHOD(void, showFullScreen, (), ());

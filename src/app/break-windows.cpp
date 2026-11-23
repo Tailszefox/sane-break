@@ -207,13 +207,16 @@ BreakWindowShow breakShow(BreakType type, SanePreferences* preferences) {
   }
 }
 
-BreakWindowData BreakWindows::createData(BreakType type, SanePreferences* preferences,
-                                         int breakDuration, bool isPostponed) {
+BreakWindowData BreakWindows::createData(
+    BreakType type, SanePreferences* preferences, int breakDuration, bool isPostponed,
+    std::optional<int> secondsFromBreakEndToNextBigBreak) {
   const int flashSpeed = preferences->flashSpeed->get();
   return {
       .totalSeconds = breakDuration,
       .isPostponed = isPostponed,
       .flashAnimationDuration = flashSpeed > 0 ? 60000 / flashSpeed : 0,
+      .secondsFromBreakEndToNextBigBreak =
+          type == BreakType::Small ? secondsFromBreakEndToNextBigBreak : std::nullopt,
       .message = breakMessage(type, preferences),
       .theme = breakTheme(type, preferences),
       .show = breakShow(type, preferences),
@@ -237,8 +240,10 @@ void BreakWindows::create(BreakWindowData data) {
   clockUpdateTimer->start(3000);
 }
 void BreakWindows::create(BreakType type, SanePreferences* preferences,
-                          int breakDuration, bool isPostponed) {
-  create(createData(type, preferences, breakDuration, isPostponed));
+                          int breakDuration, bool isPostponed,
+                          std::optional<int> secondsFromBreakEndToNextBigBreak) {
+  create(createData(type, preferences, breakDuration, isPostponed,
+                    secondsFromBreakEndToNextBigBreak));
 }
 
 void BreakWindows::destroy() {

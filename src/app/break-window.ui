@@ -132,6 +132,17 @@ QProgressBar::chunk {
         </property>
        </widget>
       </item>
+      <item alignment="Qt::AlignmentFlag::AlignHCenter">
+       <widget class="QLabel" name="nextBigBreakLabel">
+        <property name="styleSheet">
+         <string notr="true">QLabel {
+  background: transparent;
+  font-size: 20px;
+}
+</string>
+        </property>
+       </widget>
+      </item>
       <item>
        <widget class="QWidget" name="buttons" native="true">
         <property name="sizePolicy">

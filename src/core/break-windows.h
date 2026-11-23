@@ -9,6 +9,7 @@
 #include <QMainWindow>
 #include <QObject>
 #include <QScreen>
+#include <optional>
 
 #include "core/flags.h"
 #include "core/preferences.h"
@@ -36,6 +37,7 @@ struct BreakWindowData {
   int totalSeconds;
   bool isPostponed = false;
   int flashAnimationDuration = 0;
+  std::optional<int> secondsFromBreakEndToNextBigBreak;
   BreakWindowMessage message;
   BreakWindowTheme theme;
   BreakWindowShow show;
@@ -52,8 +54,9 @@ class AbstractBreakWindows : public QObject {
   Q_DECLARE_FLAGS(Buttons, Button)
   using QObject::QObject;
   ~AbstractBreakWindows() = default;
-  virtual void create(BreakType, SanePreferences*, int breakDuration,
-                      bool isPostponed = false) = 0;
+  virtual void create(
+      BreakType, SanePreferences*, int breakDuration, bool isPostponed = false,
+      std::optional<int> secondsFromBreakEndToNextBigBreak = std::nullopt) = 0;
   virtual void destroy() = 0;
   virtual void setTime(int remainingTime) = 0;
   virtual void showFullScreen() = 0;

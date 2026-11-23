@@ -279,7 +279,8 @@ void AppStateBreak::enter(AppContext* app) {
   app->idleTimer->setIdleDetection(2000, IdleMode::InputOnly);
   app->breakWindows->create(app->data->breakType(), app->preferences,
                             data->totalSeconds(),
-                            app->data->schedule().isBreakExtendedByPostpone());
+                            app->data->schedule().isBreakExtendedByPostpone(),
+                            app->data->secondsFromBreakEndToNextBigBreak());
   // Ensure we set the time at least once to initialize the UI in case user is idle and
   // no tick occurs
   app->breakWindows->setTime(data->remainingSeconds());

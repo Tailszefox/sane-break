@@ -355,6 +355,30 @@ int AppData::smallBreaksBeforeBigBreak() const {
   if (m_focus.isActive()) return m_focus.smallBreaksBeforeBigBreak(config);
   return m_schedule.smallBreaksBeforeBigBreak(config);
 }
+std::optional<int> AppData::secondsFromBreakEndToNextBigBreak() const {
+  int smallBreaks = smallBreaksBeforeBigBreak();
+  if (smallBreaks <= 0) return std::nullopt;
+  if (m_focus.isActive()) {
+    int sessionsAfterBreak =
+        m_focus.cyclesRemaining() - (m_focus.entryBreakDone() ? 1 : 0);
+    if (sessionsAfterBreak < smallBreaks) return std::nullopt;
+  }
+
+  BreakConfig config = currentBreakConfig();
+  // The current small break is included in smallBreaks. After it, the first
+  // work session may be shortened if the user postponed this break.
+  return adjustedNextSessionSeconds(config.smallEvery) +
+         (smallBreaks - 1) * (config.smallEvery + config.smallFor);
+}
+
+int AppData::adjustedNextSessionSeconds(int baseSeconds) const {
+  // Repeated postpones can add up to more than a whole work session, so clamp to 0
+  // instead of scheduling a break in the past.
+  int shrinkSeconds = m_schedule.secondsPostponed() *
+                      preferences->postponeShrinkNextPercent->get() / 100;
+  return std::max(0, baseSeconds - shrinkSeconds);
+}
+
 BreakCompletion AppData::completeBreak() {
   m_postBreak.clear();
   BreakConfig config = currentBreakConfig();
@@ -376,12 +400,8 @@ BreakCompletion AppData::completeBreak() {
   // Must come after focus clear: if focus just ended, effectiveSmallEvery()
   // returns the normal interval instead of the focus interval.
   completion.nextSessionBaseSeconds = currentBreakConfig().smallEvery;
-  // Repeated postpones can add up to more than a whole work session, so clamp to 0
-  // instead of scheduling a break in the past.
-  completion.nextSessionAdjustedSeconds = std::max(
-      0, completion.nextSessionBaseSeconds -
-             m_schedule.secondsPostponed() *
-                 preferences->postponeShrinkNextPercent->get() / 100);
+  completion.nextSessionAdjustedSeconds =
+      adjustedNextSessionSeconds(completion.nextSessionBaseSeconds);
   m_schedule.setSecondsToNextBreak(completion.nextSessionAdjustedSeconds, false);
   m_schedule.resetPostpone(false);
   emit changed();

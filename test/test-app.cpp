@@ -12,6 +12,7 @@
 #include <QSqlQuery>
 #include <QTest>
 #include <QTimer>
+#include <optional>
 
 #include "core/app.h"
 #include "core/flags.h"
@@ -127,7 +128,7 @@ class TestApp : public QObject {
     app.start();
 
     // Break window will show
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.advance(app.trayData.secondsToNextBreak);
     // Correctly advaces to next break
     QCOMPARE(app.trayData.secondsToNextBreak, 0);
@@ -178,15 +179,24 @@ class TestApp : public QObject {
     app.start();
 
     int numberOfBreaks = deps.preferences->bigAfter->get();
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _))
-        .Times(numberOfBreaks - 1);
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _)).Times(1);
+    int smallEvery = deps.preferences->smallEvery->get();
+    int smallFor = deps.preferences->smallFor->get();
     for (int j = 0; j < numberOfBreaks; j++) {
-      QCOMPARE(app.trayData.smallBreaksBeforeBigBreak, numberOfBreaks - j - 1);
+      int smallBreaksLeft = numberOfBreaks - j - 1;
+      QCOMPARE(app.trayData.smallBreaksBeforeBigBreak, smallBreaksLeft);
+      if (smallBreaksLeft > 0) {
+        int secondsAfterBreak =
+            smallEvery + (smallBreaksLeft - 1) * (smallEvery + smallFor);
+        EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _,
+                                               testing::Optional(secondsAfterBreak)));
+      } else {
+        EXPECT_CALL(*deps.breakWindows,
+                    create(BreakType::Big, _, _, _, std::optional<int>{}));
+      }
       app.advance(app.trayData.secondsToNextBreak);
       app.advanceToBreakEnd();
+      QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     }
-    QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
   }
   /* If the user is idle after the break finishes, we should not start the countdown
    * until the user comes back. This is important because if we don't do so, we are kind
@@ -950,12 +960,12 @@ class TestApp : public QObject {
     app.start();
 
     // Verify we successfully triggered a big break
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _, _)).Times(1);
     app.bigBreakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
     // Triggering small break instead is deleting previous windows and creating new ones
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
     app.smallBreakInstead();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
@@ -974,7 +984,7 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
@@ -989,7 +999,7 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
@@ -1002,7 +1012,7 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.breakNow();
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(0);
     deps.idleTimer->setIdle(true);
@@ -1016,7 +1026,7 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.breakNow();
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
     emit deps.systemMonitor->sleepEnded(1);
@@ -1213,9 +1223,10 @@ class TestApp : public QObject {
     app.start();
 
     int numberOfBreaks = deps.preferences->bigAfter->get();
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _))
+    EXPECT_CALL(*deps.breakWindows,
+                create(BreakType::Small, _, _, _, std::optional<int>{}))
         .Times(numberOfBreaks);
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _)).Times(0);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _, _)).Times(0);
     for (int j = 0; j < numberOfBreaks; j++) {
       app.advance(app.trayData.secondsToNextBreak);
       app.advanceToBreakEnd();
@@ -1237,7 +1248,7 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.bigBreakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
   }
@@ -1530,7 +1541,7 @@ class TestApp : public QObject {
     deps.preferences->focusSmallEvery->set(600);
     deps.preferences->focusSmallFor->set(10);
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.startFocus(4, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isBreaking);
@@ -1681,7 +1692,7 @@ class TestApp : public QObject {
 
     int normalSmallBreaksBeforeBig = app.trayData.smallBreaksBeforeBigBreak;
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.startFocus(1, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     app.advanceToBreakEnd();
@@ -1689,7 +1700,7 @@ class TestApp : public QObject {
     // Focus entry break advances the focus-only cycle, so the next focus break is big.
     QCOMPARE(app.trayData.smallBreaksBeforeBigBreak, 0);
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _, _)).Times(1);
     app.advance(app.trayData.secondsToNextBreak);
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     app.advanceToBreakEnd();
@@ -1752,14 +1763,14 @@ class TestApp : public QObject {
     app.start();
 
     // Start a normal break
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isBreaking);
 
     // Enter focus mode during the break — break should restart
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, 10, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, 10, _, _)).Times(1);
     app.startFocus(3, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isBreaking);
@@ -1786,7 +1797,7 @@ class TestApp : public QObject {
 
     // Enter focus during this break-after-postpone
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, 10, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, 10, _, _)).Times(1);
     app.startFocus(3, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isFocusMode);
@@ -1820,7 +1831,7 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
@@ -1880,7 +1891,7 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 

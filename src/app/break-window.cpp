@@ -82,7 +82,8 @@ BreakWindow::BreakWindow(BreakWindowData data, QWidget* parent)
   mainWidget->setStyleSheet(
       QString("BreakWindow QLabel { color: %1; }"
               "BreakWindow #countdownLabel { color: %2; }"
-              "BreakWindow #breakEndTimeLabel { color: %2; }"
+              "BreakWindow #breakEndTimeLabel,"
+              "BreakWindow #nextBigBreakLabel { color: %2; }"
               "BreakWindow QProgressBar::chunk { background: %2; }")
           .arg(data.theme.messageColor.name(QColor::HexArgb),
                data.theme.countDownColor.name(QColor::HexArgb)));
@@ -109,6 +110,7 @@ BreakWindow::BreakWindow(BreakWindowData data, QWidget* parent)
           &BreakWindow::pauseMediaRequested);
 
   ui->postponeLabel->setVisible(false);
+  ui->nextBigBreakLabel->hide();
 
   m_progressAnim = new QPropertyAnimation(ui->progressBar, "value", this);
   m_totalSeconds = data.totalSeconds;
@@ -194,6 +196,13 @@ void BreakWindow::setTime(int remainingTime, QString estimatedEndTime) {
   } else {
     ui->breakEndTimeLabel->setText(tr("Break has ended"));
   }
+  QString nextBigBreakText;
+  if (remainingTime > 0 && m_data.secondsFromBreakEndToNextBigBreak) {
+    int seconds = remainingTime + *m_data.secondsFromBreakEndToNextBigBreak;
+    nextBigBreakText = tr("Next big break in: %1").arg(formatTime(seconds));
+  }
+  ui->nextBigBreakLabel->setText(nextBigBreakText);
+  ui->nextBigBreakLabel->setVisible(m_isFullScreen && !nextBigBreakText.isEmpty());
 }
 
 void BreakWindow::setClock(QString hourMinute) { ui->clock->setText(hourMinute); }
@@ -267,6 +276,7 @@ void BreakWindow::showFullScreen() {
             .arg(m_data.show.countdown ? 50 : 100));
   }
   ui->breakEndTimeLabel->setVisible(m_data.show.endTime);
+  ui->nextBigBreakLabel->setVisible(!ui->nextBigBreakLabel->text().isEmpty());
   ui->buttons->setVisible(m_data.show.buttons);
 
   QPropertyAnimation* resizeAnim =
@@ -326,6 +336,7 @@ void BreakWindow::showFlashPrompt() {
   ui->countDownLabel->setVisible(false);
   ui->clock->setVisible(false);
   ui->breakEndTimeLabel->setVisible(false);
+  ui->nextBigBreakLabel->hide();
   ui->buttons->setVisible(false);
   ui->mediaLabel->setVisible(false);
 

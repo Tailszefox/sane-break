@@ -97,6 +97,9 @@ class TestScreenshot : public QObject {
     window.showFullScreen();
     window.setTime(45, "14:30:00");
     window.setClock("14:29");
+    auto* nextBigBreak = window.findChild<QLabel*>("nextBigBreakLabel");
+    QVERIFY(nextBigBreak);
+    QVERIFY(!nextBigBreak->isVisible());
     window.showButtons(AbstractBreakWindows::Button::LockScreen |
                        AbstractBreakWindows::Button::ExitForceBreak |
                        AbstractBreakWindows::Button::PauseMedia);
@@ -128,6 +131,33 @@ class TestScreenshot : public QObject {
     QVERIFY(mediaLabel->isVisible());
     window.setMediaInfo("", "", "");
     QVERIFY(!mediaLabel->isVisible());
+  }
+
+  void nextBigBreakCountdown() {
+    auto data = BreakWindows::createData(BreakType::Small, prefs, 20, false, 1200);
+    data.show.endTime = true;
+    BreakWindow window(data);
+    window.initSize(QApplication::primaryScreen());
+    window.show();
+
+    auto* endTime = window.findChild<QLabel*>("breakEndTimeLabel");
+    auto* nextBigBreak = window.findChild<QLabel*>("nextBigBreakLabel");
+    QVERIFY(endTime);
+    QVERIFY(nextBigBreak);
+    window.showFlashPrompt();
+    window.setTime(20, "14:30:00");
+    QVERIFY(!nextBigBreak->isVisible());
+
+    window.showFullScreen();
+    QTest::qWait(350);
+    QVERIFY(nextBigBreak->isVisible());
+    QVERIFY(nextBigBreak->geometry().top() > endTime->geometry().bottom());
+    QCOMPARE(nextBigBreak->text(), "Next big break in: 20:20");
+    window.setTime(19, "14:30:00");
+    QCOMPARE(nextBigBreak->text(), "Next big break in: 20:19");
+
+    window.setTime(0, "14:30:00");
+    QVERIFY(!nextBigBreak->isVisible());
   }
 
   void preferenceWindow_data() {

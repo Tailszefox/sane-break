@@ -41,6 +41,7 @@
 #include <Qt>
 #include <QtContainerFwd>
 #include <functional>
+#include <optional>
 
 #include "app/break-windows.h"
 #include "app/sound-player.h"
@@ -698,7 +699,13 @@ void PreferenceWindow::browseForBackgroundImage(QLineEdit* target, BreakType typ
 }
 
 void PreferenceWindow::openBreakWindowPreview() {
-  breakWindows->create(BreakType::Small, preferences, preferences->smallFor->get());
+  int smallDuration = preferences->smallFor->get();
+  std::optional<int> nextBigBreak;
+  if (preferences->bigBreakEnabled->get())
+    nextBigBreak = preferences->smallEvery->get();
+  breakWindows->create(BreakType::Small, preferences, smallDuration, false,
+                       nextBigBreak);
+  breakWindows->setTime(smallDuration);
   breakWindows->showFlashPrompt();
   QTimer::singleShot(2000, [this]() {
     breakWindows->showFullScreen();

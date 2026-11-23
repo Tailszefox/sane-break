@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QString>
 #include <functional>
+#include <optional>
 
 #include "core/flags.h"
 #include "core/preferences.h"
@@ -203,6 +204,7 @@ class AppData : public QObject {
   BreakConfig currentBreakConfig() const;
   BreakType breakType() const;
   int smallBreaksBeforeBigBreak() const;
+  std::optional<int> secondsFromBreakEndToNextBigBreak() const;
   BreakCompletion completeBreak();
   int breakDuration() const;
   void resetBreakCycle();
@@ -219,6 +221,8 @@ class AppData : public QObject {
   void changed();
 
  protected:
+  int adjustedNextSessionSeconds(int baseSeconds) const;
+
   BreakScheduleState m_schedule;
   PauseState m_pause;
   MeetingState m_meeting;
