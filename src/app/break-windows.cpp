@@ -131,6 +131,11 @@ BreakWindows::BreakWindows(QObject* parent) : AbstractBreakWindows(parent) {
     }
   }
   m_strawberry = new StrawberryWatcher(this);
+  m_mediaUpdateTimer = new QTimer(this);
+  m_mediaUpdateTimer->setInterval(1000);
+  m_mediaUpdateTimer->setTimerType(Qt::PreciseTimer);
+  connect(m_mediaUpdateTimer, &QTimer::timeout, this,
+          &BreakWindows::requestMediaPosition);
   connect(m_strawberry, &StrawberryWatcher::trackInfoChanged, this,
           [this](const QString& title, const QString& album, const QString& artist) {
             QString playlistText = formatPlaylistInfo(m_strawberry->playlistPosition(),
@@ -139,9 +144,11 @@ BreakWindows::BreakWindows(QObject* parent) : AbstractBreakWindows(parent) {
               w->setMediaInfo(title, album, artist);
               w->setMediaPlaylist(playlistText);
             }
-            // Refresh the time line too, so a new track's length shows at once.
-            updateMediaTime();
+            updateMediaTime(std::nullopt);
+            requestMediaPosition();
           });
+  connect(m_strawberry, &StrawberryWatcher::positionUpdated, this,
+          &BreakWindows::updateMediaTime);
 #endif
 }
 
@@ -255,6 +262,9 @@ void BreakWindows::destroy() {
   m_activeBreak.reset();
   m_screenDebounce->stop();
   clockUpdateTimer->stop();
+#ifdef Q_OS_LINUX
+  m_mediaUpdateTimer->stop();
+#endif
 }
 
 void BreakWindows::playEnterSound(BreakType type, SanePreferences* preferences) {
@@ -290,28 +300,48 @@ void BreakWindows::updateClocks() {
   for (auto w : std::as_const(m_windows)) {
     w->setClock(hourMinute);
   }
-#ifdef Q_OS_LINUX
-  updateMediaTime();
-#endif
 }
 
 #ifdef Q_OS_LINUX
-void BreakWindows::updateMediaTime() {
+void BreakWindows::requestMediaPosition() {
+  if (!m_activeBreak || m_activeBreak->phase != Phase::FullScreen ||
+      m_windows.isEmpty())
+    return;
+
+  if (m_strawberry->lengthMicroseconds() > 0) {
+    m_strawberry->requestPosition();
+  } else {
+    updateMediaTime(std::nullopt);
+  }
+}
+
+void BreakWindows::updateMediaTime(std::optional<qint64> positionMicros) {
+  if (!m_activeBreak) return;
   qint64 lengthMicros = m_strawberry->lengthMicroseconds();
   QString timeText;
-  if (lengthMicros > 0) {
-    timeText = formatMediaTime(m_strawberry->positionMicroseconds()) + " / " +
-               formatMediaTime(lengthMicros);
+  if (positionMicros && lengthMicros > 0) {
+    timeText = formatMediaTime(*positionMicros) + " / " + formatMediaTime(lengthMicros);
   }
+  if (m_activeBreak->mediaTime == timeText) return;
+  m_activeBreak->mediaTime = timeText;
   for (auto w : std::as_const(m_windows)) w->setMediaTime(timeText);
 }
 #endif
 void BreakWindows::showFullScreen() {
   if (m_activeBreak) m_activeBreak->phase = Phase::FullScreen;
   for (auto w : std::as_const(m_windows)) w->showFullScreen();
+#ifdef Q_OS_LINUX
+  if (m_activeBreak) {
+    requestMediaPosition();
+    m_mediaUpdateTimer->start();
+  }
+#endif
 }
 void BreakWindows::showFlashPrompt() {
   if (m_activeBreak) m_activeBreak->phase = Phase::Prompt;
+#ifdef Q_OS_LINUX
+  m_mediaUpdateTimer->stop();
+#endif
   for (auto w : std::as_const(m_windows)) w->showFlashPrompt();
 }
 void BreakWindows::showButtons(Buttons buttons, bool show) {
@@ -387,6 +417,7 @@ void BreakWindows::createOnScreen(QScreen* screen) {
   // current track instead of an empty label until the next track change.
   w->setMediaInfo(m_strawberry->title(), m_strawberry->album(),
                   m_strawberry->artist());
+  w->setMediaTime(m_activeBreak->mediaTime);
   w->setMediaPlaylist(formatPlaylistInfo(m_strawberry->playlistPosition(),
                                          m_strawberry->playlistLength()));
 #endif

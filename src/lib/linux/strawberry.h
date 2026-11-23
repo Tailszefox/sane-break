@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
+#include <optional>
 #include <utility>
 
 class StrawberryWatcher : public QObject {
@@ -22,8 +23,7 @@ class StrawberryWatcher : public QObject {
   QString artist() const { return m_artist; }
   // Track length, taken from the metadata, in microseconds (0 if unknown).
   qint64 lengthMicroseconds() const { return m_lengthMicros; }
-  // Current playback position, queried live over D-Bus, in microseconds.
-  qint64 positionMicroseconds() const;
+  void requestPosition();
   // 1-based position of the track in its playlist and the playlist length,
   // read from Strawberry's database (-1 if unknown or not in a playlist).
   int playlistPosition() const { return m_playlistPosition; }
@@ -31,6 +31,7 @@ class StrawberryWatcher : public QObject {
 
  signals:
   void trackInfoChanged(QString title, QString album, QString artist);
+  void positionUpdated(std::optional<qint64> positionMicros);
 
  private:
   QDBusInterface* m_iface;
@@ -38,6 +39,8 @@ class StrawberryWatcher : public QObject {
   QString m_album;
   QString m_artist;
   qint64 m_lengthMicros = 0;
+  quint64 m_metadataRevision = 0;
+  bool m_positionRequestPending = false;
   int m_playlistPosition = -1;
   int m_playlistLength = -1;
 

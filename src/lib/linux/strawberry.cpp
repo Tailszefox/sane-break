@@ -8,6 +8,8 @@
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusObjectPath>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusReply>
 #include <QDBusVariant>
 #include <QSqlDatabase>
@@ -33,6 +35,7 @@ StrawberryWatcher::StrawberryWatcher(QObject* parent)
 }
 
 void StrawberryWatcher::fetchAndNotify() {
+  ++m_metadataRevision;
   QDBusReply<QDBusVariant> reply = m_iface->call("Get", kPlayerIface, "Metadata");
   if (!reply.isValid()) {
     m_lengthMicros = 0;
@@ -143,10 +146,23 @@ std::pair<int, int> StrawberryWatcher::fetchPlaylistInfo(const QString& trackId)
   return info;
 }
 
-qint64 StrawberryWatcher::positionMicroseconds() const {
-  QDBusReply<QDBusVariant> reply = m_iface->call("Get", kPlayerIface, "Position");
-  if (!reply.isValid()) return 0;
-  return reply.value().variant().toLongLong();
+void StrawberryWatcher::requestPosition() {
+  if (m_positionRequestPending) return;
+  m_positionRequestPending = true;
+  auto* watcher = new QDBusPendingCallWatcher(
+      m_iface->asyncCall("Get", kPlayerIface, "Position"), this);
+  connect(watcher, &QDBusPendingCallWatcher::finished, this,
+          [this, revision = m_metadataRevision](QDBusPendingCallWatcher* finished) {
+            QDBusPendingReply<QDBusVariant> reply = *finished;
+            finished->deleteLater();
+            m_positionRequestPending = false;
+            // A reply from before a track change may refer to the old track.
+            if (revision != m_metadataRevision) return;
+
+            std::optional<qint64> position;
+            if (reply.isValid()) position = reply.value().variant().toLongLong();
+            emit positionUpdated(position);
+          });
 }
 
 void StrawberryWatcher::updateInfo(const QString& title, const QString& album,

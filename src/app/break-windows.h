@@ -64,6 +64,9 @@ class BreakWindows : public AbstractBreakWindows {
     Phase phase = Phase::Prompt;
     int remainingTime = 0;
     QString endTime;
+#ifdef Q_OS_LINUX
+    QString mediaTime;
+#endif
     AbstractBreakWindows::Buttons buttons{};
     bool buttonsVisible = false;
   };
@@ -99,6 +102,8 @@ class BreakWindows : public AbstractBreakWindows {
 #ifdef Q_OS_LINUX
   LayerShellInterface* layerShell = nullptr;
   StrawberryWatcher* m_strawberry = nullptr;
-  void updateMediaTime();
+  QTimer* m_mediaUpdateTimer = nullptr;
+  void requestMediaPosition();
+  void updateMediaTime(std::optional<qint64> positionMicros);
 #endif
 };
