@@ -157,7 +157,12 @@ void StrawberryWatcher::requestPosition() {
             finished->deleteLater();
             m_positionRequestPending = false;
             // A reply from before a track change may refer to the old track.
-            if (revision != m_metadataRevision) return;
+            // Discard it, but ask again: the request made on the track change was
+            // dropped while this one was pending.
+            if (revision != m_metadataRevision) {
+              requestPosition();
+              return;
+            }
 
             std::optional<qint64> position;
             if (reply.isValid()) position = reply.value().variant().toLongLong();

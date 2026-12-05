@@ -144,7 +144,9 @@ BreakWindows::BreakWindows(QObject* parent) : AbstractBreakWindows(parent) {
               w->setMediaInfo(title, album, artist);
               w->setMediaPlaylist(playlistText);
             }
-            updateMediaTime(std::nullopt);
+            // A new track starts at 0:00: show that with the new length right away
+            // instead of blanking the label until the position reply arrives.
+            updateMediaTime(qint64{0});
             requestMediaPosition();
           });
   connect(m_strawberry, &StrawberryWatcher::positionUpdated, this,
