@@ -108,6 +108,8 @@ Deliberate differences to preserve when merging upstream:
 | `src/core/break-windows.{h,cpp}` | `BreakWindowData` carries the fork-only `secondsFromBreakEndToNextBigBreak` (next big break countdown); `BreakWindowData::create()` and the convenience `create()` overload take it as an extra optional argument, nulled for big breaks |
 | `packaging/linux/CMakeLists.txt` | Sets `CPACK_DEBIAN_PACKAGE_VERSION` to `<version>+git<commit-date>.<hash>[.dirty<configure-time>]` so rebuilds at an unchanged upstream version still look newer to apt |
 
+Upstream's `.github/workflows/docs.yml` (VitePress → GitHub Pages) is left untouched in the tree but disabled on the fork's GitHub (`gh workflow disable docs.yml`): Pages is not enabled here and the app's docs link points at upstream's site. Don't edit the file to fix a failing docs run.
+
 `postponeMaxMinutePercent` (default 1000, UI max raised to 1000) is kept **only** so upstream code that reads it keeps compiling — it is not meant to constrain postponing. Deleting it breaks `buildPostponeMenu()` on the next merge.
 
 `postponeShrinkNextPercent` is likewise kept, defaulting to 0. All the shrink machinery upstream built around it (`nextSessionBaseSeconds` vs `nextSessionAdjustedSeconds`, `finalizePendingPostBreak()`'s `undoPostponeShrink`, the 0 clamp) still works and is still tested — it is just inert at the default, so the code stays merge-compatible. The setting has no UI; it is changed through QSettings (`postpone/shrink-next-session-ratio`). Note that `postponeExtendBreakPercent` still defaults to 100: postponing lengthens the break itself, it just no longer shortens the sessions that follow.
