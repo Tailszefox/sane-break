@@ -6,48 +6,48 @@
 
 #include <qglobal.h>
 
-#include <QAudioOutput>
+#include <QApplication>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QColor>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QIcon>
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QList>
 #include <QListWidget>
 #include <QMainWindow>
-#include <QMediaPlayer>
 #include <QMessageBox>
 #include <QPlainTextEdit>
-#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QShortcut>
-#include <QSlider>
+#include <QShowEvent>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
+#include <QStyle>
 #include <QTimer>
 #include <QUrl>
-#include <QVBoxLayout>
 #include <QWidget>
 #include <Qt>
-#include <QtContainerFwd>
 #include <functional>
 #include <optional>
 
 #include "app/break-windows.h"
+#include "app/pref-controller.h"
 #include "app/sound-player.h"
 #include "app/text-window.h"
 #include "app/widgets/language-select.h"
-#include "app/widgets/stepped-slider.h"
 #include "config.h"
 #include "core/break-windows.h"
 #include "core/db.h"
@@ -56,84 +56,6 @@
 #include "lib/auto-start.h"
 #include "lib/screen-monitor.h"
 #include "ui_pref-window.h"
-
-void PrefControllerBase::saveIfDirty() {
-  if (isDirty) {
-    saveValue();
-    isDirty = false;
-    emit dirtyChanged();
-  }
-}
-
-void PrefControllerBase::load() {
-  changeMeansDirty = false;
-  loadValue();
-  emit loaded();
-  emit explictSync();
-  changeMeansDirty = true;
-  if (isDirty) {
-    isDirty = false;
-    emit dirtyChanged();
-  }
-}
-
-void PrefControllerBase::onChange() {
-  // Do nothing if the change is caused by loading values
-  if (!changeMeansDirty) return;
-  if (!isDirty) {
-    isDirty = true;
-    emit dirtyChanged();
-  }
-  emit changed();
-  emit explictSync();
-}
-
-PrefControllerBase* ControllerHolder::add(PrefGroup group,
-                                          PrefControllerBase* controller) {
-  m_controllers[group].append(controller);
-  connect(controller, &PrefControllerBase::dirtyChanged, this,
-          &ControllerHolder::onDirtyChange);
-  return controller;
-}
-
-void ControllerHolder::forEach(std::function<void(PrefControllerBase*)> func) {
-  for (const auto& controllerList : m_controllers) {
-    for (const auto& controller : controllerList) {
-      func(controller);
-    }
-  }
-}
-
-void ControllerHolder::onDirtyChange() {
-  bool currentIsDirty = false;
-  forEach([&currentIsDirty](PrefControllerBase* controller) {
-    if (controller->isDirty) currentIsDirty = true;
-  });
-  if (isDirty != currentIsDirty) {
-    isDirty = currentIsDirty;
-    emit dirtyChanged(currentIsDirty);
-  }
-}
-
-void ControllerHolder::load() {
-  forEach([](PrefControllerBase* controller) { controller->load(); });
-}
-
-void ControllerHolder::reloadDirty() {
-  forEach([](PrefControllerBase* controller) {
-    if (controller->isDirty) controller->load();
-  });
-}
-
-void ControllerHolder::save() {
-  forEach([](PrefControllerBase* controller) { controller->saveIfDirty(); });
-}
-
-void ControllerHolder::setGroupToDefault(PrefGroup group) {
-  for (auto& controller : m_controllers[group]) {
-    controller->setToDefault();
-  }
-}
 
 PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent)
     : QMainWindow(parent), ui(new Ui::PrefWindow), preferences(preferences) {
@@ -149,12 +71,29 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   controllers = new ControllerHolder(this);
   autoStart = new AutoStart(this);
   breakWindows = new BreakWindows(this);
+  previewTimer = new QTimer(this);
+  previewTimer->setSingleShot(true);
+  connect(previewTimer, &QTimer::timeout, this,
+          &PreferenceWindow::advanceBreakWindowPreview);
 
-  /***************************************************************************
-   *                                                                         *
-   *                               Tab switch                                *
-   *                                                                         *
-   ****************************************************************************/
+  setupTabs();
+  setupScheduleTab();
+  setupReminderTab();
+  setupInterfaceTab();
+  setupPauseTab();
+  setupSoundTab();
+  setupGeneralTab();
+  setupAboutTab();
+  setupControlBar();
+}
+
+PreferenceWindow::~PreferenceWindow() {
+  stopBreakWindowPreview();
+  if (openingTextWindow) openingTextWindow->close();
+  delete ui;
+}
+
+void PreferenceWindow::setupTabs() {
   tabButtons = {ui->tabScheduleButton, ui->tabReminderButton, ui->tabInterfaceButton,
                 ui->tabPauseButton,    ui->tabSoundButton,    ui->tabGeneralButton,
                 ui->tabAboutButton};
@@ -164,16 +103,13 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   }
   // Qt Designer is having problem setting align center
   ui->sideBar->layout()->setAlignment(ui->sidebarImage, Qt::AlignHCenter);
+}
 
-  /***************************************************************************
-   *                                                                         *
-   *                              Schedule tab                               *
-   *                                                                         *
-   ****************************************************************************/
+void PreferenceWindow::setupScheduleTab() {
   connect(controllers->add(PrefGroup::Schedule,
                            new PrefController<QSpinBox, int>(
                                ui->smallBreakEveryBox, preferences->smallEvery, 60)),
-          &PrefControllerBase::explictSync, this, [this]() {
+          &PrefControllerBase::explicitSync, this, [this]() {
             int value = ui->smallBreakEveryBox->value();
             ui->bigBreakAfterBox->setToolTip(
                 tr("Every %n min", "", value * ui->bigBreakAfterBox->value()));
@@ -183,43 +119,15 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   controllers->add(
       PrefGroup::Schedule,
       new PrefController<QSpinBox, int>(ui->smallBreakForBox, preferences->smallFor));
-  auto syncBigBreakEnabled = [this]() {
-    bool enabled = ui->bigBreakEnabled->isChecked();
-    // Schedule tab
-    ui->bigBreakAfterBox->setEnabled(enabled);
-    ui->bigBreakAfterSlider->setEnabled(enabled);
-    ui->bigBreakForBox->setEnabled(enabled);
-    ui->bigBreakForSlider->setEnabled(enabled);
-    // Reminder tab
-    ui->autoCloseWindowAfterBigBreak->setEnabled(enabled);
-    // Interface tab
-    ui->bigBreakMessages->setEnabled(enabled);
-    ui->bigBackgroundColor->setEnabled(enabled);
-    ui->bigFlash->setEnabled(enabled);
-    ui->bigBackgroundImagePath->setEnabled(enabled);
-    ui->browseBigBackgroundImage->setEnabled(enabled);
-    ui->clearBigBackgroundImage->setEnabled(enabled);
-    ui->bigBreakShowProgressBar->setEnabled(enabled);
-    ui->bigBreakShowCountdown->setEnabled(enabled);
-    ui->bigBreakShowClock->setEnabled(enabled);
-    ui->bigBreakShowEndTime->setEnabled(enabled);
-    ui->bigBreakShowButtons->setEnabled(enabled);
-    // Sound tab
-    ui->bigStartBellSelect->setEnabled(enabled);
-    ui->bigEndBellSelect->setEnabled(enabled);
-    ui->playBigStart->setEnabled(enabled);
-    ui->playBigEnd->setEnabled(enabled);
-    ui->browseBigStart->setEnabled(enabled);
-    ui->browseBigEnd->setEnabled(enabled);
-  };
   connect(controllers->add(PrefGroup::Schedule,
                            new PrefController<QCheckBox, bool>(
                                ui->bigBreakEnabled, preferences->bigBreakEnabled)),
-          &PrefControllerBase::explictSync, this, syncBigBreakEnabled);
+          &PrefControllerBase::explicitSync, this,
+          &PreferenceWindow::syncBigBreakEnabled);
   connect(controllers->add(PrefGroup::Schedule,
                            new PrefController<QSpinBox, int>(ui->bigBreakAfterBox,
                                                              preferences->bigAfter)),
-          &PrefControllerBase::explictSync, this, [this]() {
+          &PrefControllerBase::explicitSync, this, [this]() {
             int value = ui->bigBreakAfterBox->value();
             ui->bigBreakAfterBox->setToolTip(
                 tr("Every %n min", "", value * ui->smallBreakEveryBox->value()));
@@ -254,23 +162,55 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   connect(controllers->add(PrefGroup::Schedule, new PrefController<QCheckBox, bool>(
                                                     ui->focusBigBreakEnabled,
                                                     preferences->focusBigBreakEnabled)),
-          &PrefControllerBase::explictSync, this, syncFocusBigBreakEnabled);
+          &PrefControllerBase::explicitSync, this, syncFocusBigBreakEnabled);
   controllers->add(PrefGroup::Schedule,
                    new PrefController<QSpinBox, int>(ui->focusBigBreakAfterBox,
                                                      preferences->focusBigAfter));
   controllers->add(PrefGroup::Schedule,
                    new PrefController<QSpinBox, int>(ui->focusBigBreakForBox,
                                                      preferences->focusBigFor, 60));
+}
 
-  /***************************************************************************
-   *                                                                         *
-   *                              Reminder tab                               *
-   *                                                                         *
-   ****************************************************************************/
+void PreferenceWindow::syncBigBreakEnabled() {
+  bool enabled = ui->bigBreakEnabled->isChecked();
+  QWidget* const bigBreakWidgets[] = {
+      // Schedule tab
+      ui->bigBreakAfterBox,
+      ui->bigBreakAfterSlider,
+      ui->bigBreakForBox,
+      ui->bigBreakForSlider,
+      // Reminder tab
+      ui->autoCloseWindowAfterBigBreak,
+      // Interface tab
+      ui->bigBreakMessages,
+      ui->bigBackgroundColor,
+      ui->bigFlash,
+      ui->bigBackgroundImagePath,
+      ui->browseBigBackgroundImage,
+      ui->clearBigBackgroundImage,
+      ui->bigBreakShowProgressBar,
+      ui->bigBreakShowCountdown,
+      ui->bigBreakShowClock,
+      ui->bigBreakShowEndTime,
+      ui->bigBreakShowButtons,
+      // Sound tab
+      ui->bigStartBellSelect,
+      ui->bigEndBellSelect,
+      ui->playBigStart,
+      ui->playBigEnd,
+      ui->browseBigStart,
+      ui->browseBigEnd,
+  };
+  for (QWidget* widget : bigBreakWidgets) {
+    widget->setEnabled(enabled);
+  }
+}
+
+void PreferenceWindow::setupReminderTab() {
   connect(controllers->add(PrefGroup::Reminder,
                            new PrefController<QSpinBox, int>(ui->flashForBox,
                                                              preferences->flashFor)),
-          &PrefControllerBase::explictSync, this, [this]() {
+          &PrefControllerBase::explicitSync, this, [this]() {
             ui->confirmAfterBox->setMaximum(ui->flashForBox->value());
             ui->confirmAfterSlider->setMaximum(ui->flashForBox->value());
             ui->reminderBehaviorLabel->setArgs(
@@ -279,7 +219,7 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   connect(controllers->add(PrefGroup::Reminder,
                            new PrefController<QSpinBox, int>(
                                ui->confirmAfterBox, preferences->confirmAfter)),
-          &PrefControllerBase::explictSync, this, [this]() {
+          &PrefControllerBase::explicitSync, this, [this]() {
             ui->reminderBehaviorLabel->setArgs(
                 {ui->flashForBox->value(), ui->confirmAfterBox->value()});
           });
@@ -299,12 +239,20 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   controllers->add(PrefGroup::Reminder, new PrefController<QCheckBox, bool>(
                                             ui->autoCloseWindowAfterBigBreak,
                                             preferences->autoCloseWindowAfterBigBreak));
+}
 
-  /***************************************************************************
-   *                                                                         *
-   *                             Interface tab                               *
-   *                                                                         *
-   ****************************************************************************/
+void PreferenceWindow::setupInterfaceTab() {
+  ui->trayIconStyle->addItem(tr("Color"), "color");
+#ifdef Q_OS_MAC
+  ui->trayIconStyle->addItem(tr("Monochrome"), "monochrome-auto");
+#else
+  ui->trayIconStyle->addItem(tr("Monochrome (Light)"), "monochrome-light");
+  ui->trayIconStyle->addItem(tr("Monochrome (Dark)"), "monochrome-dark");
+#endif
+  controllers->add(PrefGroup::Interface,
+                   new PrefController<QComboBox, QString>(ui->trayIconStyle,
+                                                          preferences->trayIconStyle));
+
   controllers->add(
       PrefGroup::Interface,
       new PrefController<QSpinBox, int>(ui->flashSpeedBox, preferences->flashSpeed));
@@ -382,12 +330,9 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   });
   connect(ui->clearBigBackgroundImage, &QPushButton::pressed, this,
           [this]() { ui->bigBackgroundImagePath->setText(""); });
+}
 
-  /***************************************************************************
-   *                                                                         *
-   *                                Pause tab                                *
-   *                                                                         *
-   ****************************************************************************/
+void PreferenceWindow::setupPauseTab() {
   controllers->add(PrefGroup::Pause,
                    new PrefController<QSpinBox, int>(ui->pauseOnIdleBox,
                                                      preferences->pauseOnIdleFor, 60));
@@ -397,7 +342,7 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   connect(controllers->add(PrefGroup::Pause,
                            new PrefController<QSpinBox, int>(
                                ui->resetBreakBox, preferences->resetAfterPause, 60)),
-          &PrefControllerBase::explictSync, this, [this]() {
+          &PrefControllerBase::explicitSync, this, [this]() {
             ui->resetCycleBox->setMinimum(ui->resetBreakBox->value());
             ui->resetCycleSlider->setMinimum(ui->resetBreakBox->value());
           });
@@ -405,7 +350,7 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
       controllers->add(PrefGroup::Pause,
                        new PrefController<QSpinBox, int>(
                            ui->resetCycleBox, preferences->resetCycleAfterPause, 60)),
-      &PrefControllerBase::explictSync, this, [this]() {
+      &PrefControllerBase::explicitSync, this, [this]() {
         ui->resetBreakBox->setMaximum(ui->resetCycleBox->value());
         ui->resetBreakSlider->setMaximum(ui->resetCycleBox->value());
       });
@@ -435,7 +380,7 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
     ui->removeKnownMonitorButton->setEnabled(
         enabled && !ui->knownMonitorsList->selectedItems().isEmpty());
   };
-  connect(pauseOnUnknownMonitorController, &PrefControllerBase::explictSync, this,
+  connect(pauseOnUnknownMonitorController, &PrefControllerBase::explicitSync, this,
           syncMonitorWidgets);
   connect(ui->knownMonitorsList, &QListWidget::itemSelectionChanged, this,
           syncMonitorWidgets);
@@ -449,12 +394,9 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
   });
   connect(ui->removeKnownMonitorButton, &QPushButton::pressed, this,
           [this]() { qDeleteAll(ui->knownMonitorsList->selectedItems()); });
+}
 
-  /***************************************************************************
-   *                                                                         *
-   *                                Sound tab                                *
-   *                                                                         *
-   ****************************************************************************/
+void PreferenceWindow::setupSoundTab() {
   QStringList soundFiles = {"", "qrc:/sounds/chime.mp3", "qrc:/sounds/ding.mp3",
                             "qrc:/sounds/wood.mp3", "qrc:/sounds/bell.mp3"};
   QList<QComboBox*> soundSelects = {ui->smallStartBellSelect, ui->smallEndBellSelect,
@@ -477,12 +419,9 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
     controllers->add(PrefGroup::Sound, new PrefController<QComboBox, QString>(
                                            soundSelects[i], soundSettings[i]));
   }
+}
 
-  /***************************************************************************
-   *                                                                         *
-   *                               General tab                               *
-   *                                                                         *
-   ****************************************************************************/
+void PreferenceWindow::setupGeneralTab() {
   ui->configFile->setText(preferences->settings->fileName());
   ui->dbFile->setText(BreakDatabase::dbPath());
 
@@ -551,23 +490,106 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
 #ifdef Q_OS_MAC
   ui->quickBreak->setHidden(true);
 #endif
-  /***************************************************************************
-   *                                                                         *
-   *                                About tab                                *
-   *                                                                         *
-   ****************************************************************************/
-  ui->copyrightLabel->setArgs({PROJECT_VERSION});
-  connect(ui->noticeButton, &QPushButton::pressed, this, &PreferenceWindow::openNotice);
-  connect(ui->sourceCodeButton, &QPushButton::pressed, this,
-          &PreferenceWindow::openSourceCode);
-  connect(ui->helpTranslateButton, &QPushButton::pressed, this,
-          &PreferenceWindow::openWeblate);
 
-  /***************************************************************************
-   *                                                                         *
-   *                               Bottom row                                *
-   *                                                                         *
-   ****************************************************************************/
+#if defined(LINUX_DIST_FLATPAK) || defined(SANE_APP_STORE)
+  ui->hookScriptLabel->setHidden(true);
+  ui->hookScriptPath->setHidden(true);
+  ui->browseHookScript->setHidden(true);
+  ui->clearHookScript->setHidden(true);
+#else
+  controllers->add(PrefGroup::General,
+                   new PrefController<QLineEdit, QString>(ui->hookScriptPath,
+                                                          preferences->hookScript));
+  connect(ui->browseHookScript, &QPushButton::pressed, this,
+          &PreferenceWindow::browseForHookScript);
+  connect(ui->clearHookScript, &QPushButton::pressed, this,
+          [this]() { ui->hookScriptPath->setText(""); });
+#endif
+}
+
+void PreferenceWindow::setupAboutTab() {
+  ui->copyrightLabel->setArgs({PROJECT_VERSION});
+
+  const bool rtl = QApplication::isRightToLeft();
+  const QString rowPadding = rtl ? "11px 16px 11px 38px" : "11px 38px 11px 16px";
+  const QString textAlign = rtl ? "right" : "left";
+
+  ui->aboutCardsContainer->setStyleSheet(
+      QStringLiteral("QFrame#aboutLinksCard, QFrame#aboutLegalCard {"
+                     "  background-color: rgba(128, 128, 128, 18);"
+                     "  border: 1px solid rgba(128, 128, 128, 45);"
+                     "  border-radius: 8px;"
+                     "}"
+                     "QFrame#aboutDivider1, QFrame#aboutDivider2 {"
+                     "  background-color: rgba(128, 128, 128, 40);"
+                     "  border: none;"
+                     "}"
+                     "QPushButton {"
+                     "  background-color: transparent;"
+                     "  border: none;"
+                     "  text-align: %1;"
+                     "  padding: %2;"
+                     "}"
+                     "QPushButton:hover {"
+                     "  background-color: rgba(22, 163, 74, 20);"
+                     "}"
+                     "QPushButton:pressed {"
+                     "  background-color: rgba(22, 163, 74, 38);"
+                     "}"
+                     "QPushButton#websiteButton {"
+                     "  border-top-left-radius: 7px;"
+                     "  border-top-right-radius: 7px;"
+                     "  border-bottom-left-radius: 0px;"
+                     "  border-bottom-right-radius: 0px;"
+                     "}"
+                     "QPushButton#sourceCodeButton {"
+                     "  border-radius: 0px;"
+                     "}"
+                     "QPushButton#helpTranslateButton {"
+                     "  border-top-left-radius: 0px;"
+                     "  border-top-right-radius: 0px;"
+                     "  border-bottom-left-radius: 7px;"
+                     "  border-bottom-right-radius: 7px;"
+                     "}"
+                     "QPushButton#noticeButton {"
+                     "  border-radius: 7px;"
+                     "}")
+          .arg(textAlign, rowPadding));
+
+  auto addRowIndicator = [](QPushButton* button, const QString& glyph, int fontSize) {
+    auto* layout = new QHBoxLayout(button);
+    layout->setContentsMargins(16, 0, 16, 0);
+    layout->addStretch();
+    auto* indicator = new QLabel(glyph, button);
+    indicator->setAttribute(Qt::WA_TransparentForMouseEvents);
+    indicator->setStyleSheet(QStringLiteral("color: rgba(128, 128, 128, 180);"
+                                            "background: transparent;"
+                                            "border: none;"
+                                            "font-size: %1px;")
+                                 .arg(fontSize));
+    layout->addWidget(indicator);
+  };
+
+  const QString externalGlyph = rtl ? QStringLiteral("↖") : QStringLiteral("↗");
+  const QString dialogGlyph = rtl ? QStringLiteral("‹") : QStringLiteral("›");
+  addRowIndicator(ui->websiteButton, externalGlyph, 14);
+  addRowIndicator(ui->sourceCodeButton, externalGlyph, 14);
+  addRowIndicator(ui->helpTranslateButton, externalGlyph, 14);
+  addRowIndicator(ui->noticeButton, dialogGlyph, 18);
+
+  connect(ui->websiteButton, &QPushButton::clicked, this, []() {
+    QDesktopServices::openUrl(QUrl("https://allanchain.github.io/sane-break/"));
+  });
+  connect(ui->sourceCodeButton, &QPushButton::clicked, this, []() {
+    QDesktopServices::openUrl(QUrl("https://github.com/AllanChain/sane-break"));
+  });
+  connect(ui->helpTranslateButton, &QPushButton::clicked, this, []() {
+    QDesktopServices::openUrl(QUrl("https://hosted.weblate.org/engage/sane-break/"));
+  });
+  connect(ui->noticeButton, &QPushButton::clicked, this, &PreferenceWindow::openNotice);
+}
+
+void PreferenceWindow::setupControlBar() {
   connect(ui->resetButton, &QPushButton::pressed, controllers, &ControllerHolder::load);
   connect(ui->saveButton, &QPushButton::pressed, controllers, &ControllerHolder::save);
   connect(ui->defaultsButton, &QPushButton::pressed, this, [this]() {
@@ -584,10 +606,9 @@ PreferenceWindow::PreferenceWindow(SanePreferences* preferences, QWidget* parent
           &QPushButton::setEnabled);
 }
 
-PreferenceWindow::~PreferenceWindow() { delete ui; }
-
 void PreferenceWindow::closeEvent(QCloseEvent* event) {
   if (!confirmLeave()) return event->ignore();
+  stopBreakWindowPreview();
   QMainWindow::closeEvent(event);
 }
 
@@ -641,22 +662,15 @@ bool PreferenceWindow::confirmLeave() {
 }
 
 void PreferenceWindow::openNotice() {
-  if (openingTextWindow != nullptr) {
+  if (openingTextWindow) {
     openingTextWindow->close();
   }
   QFile noticeFile(":/NOTICE.md");
   if (noticeFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
     openingTextWindow = new TextWindow(noticeFile.readAll());
+    openingTextWindow->setAttribute(Qt::WA_DeleteOnClose);
     openingTextWindow->show();
   }
-}
-
-void PreferenceWindow::openSourceCode() {
-  QDesktopServices::openUrl(QUrl("https://github.com/AllanChain/sane-break"));
-}
-
-void PreferenceWindow::openWeblate() {
-  QDesktopServices::openUrl(QUrl("https://hosted.weblate.org/engage/sane-break/"));
 }
 
 QString PreferenceWindow::importFileToAppData(const QString& file,
@@ -698,7 +712,14 @@ void PreferenceWindow::browseForBackgroundImage(QLineEdit* target, BreakType typ
   target->setText(QUrl::fromLocalFile(destPath).toString());
 }
 
+void PreferenceWindow::browseForHookScript() {
+  QString file = QFileDialog::getOpenFileName(this, tr("Select Hook Script"));
+  if (file.isEmpty()) return;
+  ui->hookScriptPath->setText(QDir::toNativeSeparators(file));
+}
+
 void PreferenceWindow::openBreakWindowPreview() {
+  stopBreakWindowPreview();
   int smallDuration = preferences->smallFor->get();
   std::optional<int> nextBigBreak;
   if (preferences->bigBreakEnabled->get())
@@ -707,25 +728,50 @@ void PreferenceWindow::openBreakWindowPreview() {
                        nextBigBreak);
   breakWindows->setTime(smallDuration);
   breakWindows->showFlashPrompt();
-  QTimer::singleShot(2000, [this]() {
-    breakWindows->showFullScreen();
-    breakWindows->showButtons(AbstractBreakWindows::Button::LockScreen |
-                              AbstractBreakWindows::Button::ExitForceBreak |
-                              AbstractBreakWindows::Button::PauseMedia);
-    QTimer::singleShot(4000, [this]() {
+  previewStep = PreviewStep::SmallFullScreen;
+  previewTimer->start(2000);
+}
+
+void PreferenceWindow::advanceBreakWindowPreview() {
+  constexpr AbstractBreakWindows::Buttons previewButtons =
+      AbstractBreakWindows::Button::LockScreen |
+      AbstractBreakWindows::Button::ExitForceBreak |
+      AbstractBreakWindows::Button::PauseMedia;
+
+  switch (previewStep) {
+    case PreviewStep::SmallFullScreen:
+      breakWindows->showFullScreen();
+      breakWindows->showButtons(previewButtons);
+      previewStep = preferences->bigBreakEnabled->get() ? PreviewStep::BigPrompt
+                                                        : PreviewStep::Finish;
+      previewTimer->start(4000);
+      break;
+    case PreviewStep::BigPrompt:
       breakWindows->destroy();
-      if (!preferences->bigBreakEnabled->get()) return;
       breakWindows->create(BreakType::Big, preferences, preferences->bigFor->get());
       breakWindows->showFlashPrompt();
-      QTimer::singleShot(2000, [this]() {
-        breakWindows->showFullScreen();
-        breakWindows->showButtons(AbstractBreakWindows::Button::LockScreen |
-                                  AbstractBreakWindows::Button::ExitForceBreak |
-                                  AbstractBreakWindows::Button::PauseMedia);
-        QTimer::singleShot(4000, [this]() { breakWindows->destroy(); });
-      });
-    });
-  });
+      previewStep = PreviewStep::BigFullScreen;
+      previewTimer->start(2000);
+      break;
+    case PreviewStep::BigFullScreen:
+      breakWindows->showFullScreen();
+      breakWindows->showButtons(previewButtons);
+      previewStep = PreviewStep::Finish;
+      previewTimer->start(4000);
+      break;
+    case PreviewStep::Finish:
+    case PreviewStep::Idle:
+      stopBreakWindowPreview();
+      break;
+  }
+}
+
+void PreferenceWindow::stopBreakWindowPreview() {
+  previewTimer->stop();
+  if (previewStep != PreviewStep::Idle) {
+    breakWindows->destroy();
+    previewStep = PreviewStep::Idle;
+  }
 }
 
 void PreferenceWindow::forceThemeUpdate() {

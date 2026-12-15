@@ -96,15 +96,16 @@ Deliberate differences to preserve when merging upstream:
 
 | File | Difference |
 |---|---|
-| `src/core/app.cpp` | `AbstractApp::postpone()` guards only focus mode; upstream also returns early when already postponing |
-| `src/core/app-data.cpp` | `postpone()` accumulates `plannedSecondsToPostpone`, `earlyBreak()` accumulates `actualSecondsToNextBreakWhenBreak` (both overwrite upstream); `completeBreak()` clamps `nextSessionAdjustedSeconds` at 0 |
+| `src/core/app.cpp` | `AbstractApp::canPostpone()` (which `postpone()` calls) has no `AlreadyPostponing` check; upstream rejects a second postpone there |
+| `src/core/app-data.cpp` | `postpone()` accumulates `plannedSecondsToPostpone`, `earlyBreak()` accumulates `actualSecondsToNextBreakWhenBreak` (both overwrite upstream); `completeBreak()` clamps `nextSessionAdjustedSeconds` at 0 via the fork's `adjustedNextSessionSeconds()` helper, which wraps upstream's `PostponeRules::calculateImpact` (also used by the fork-only `secondsFromBreakEndToNextBigBreak()`) |
 | `src/core/app-states.cpp` | `AppStateNormal::onIdleStart` no longer bails out while postponing (upstream dropped the same gate from `onPauseRequest` in v0.10.5, so only the idle one is still fork-only) |
-| `src/app/app.cpp` | No "already postponed once" dialog; tray postpone presets call `postpone()` directly instead of opening the pre-filled dialog |
+| `src/app/app.cpp` | No "already postponed once" dialog (the `AlreadyPostponing` case is dropped from `openPostponeWindow()`'s switch); tray postpone presets call `postpone()` directly instead of opening the pre-filled dialog |
 | `src/app/tray.cpp` | Postpone submenu stays visible while postponing; `buildPostponeMenu()` caps the preset ladder with `std::min(maxMinutes, smallEveryMinutes)` |
 | `src/core/preferences.cpp` | `postponeMaxMinutePercent` defaults to 1000 (upstream: 50) and `postponeShrinkNextPercent` to 0 (upstream: 100), so a postponement shifts the whole schedule instead of being paid back out of the next session. Upstream's `nonNegativeInt` validators are kept on both |
 | `src/app/postpone-window.cpp` | Hides the "Shorten your next work session" line when `postponeShrinkNextPercent` is 0 |
 | `src/app/postpone-window.ui` | Warning label says the break can be postponed again |
 | `src/app/break-windows.cpp` | `createOnScreen()` seeds the Strawberry media labels (fork-only media display feature) |
+| `src/core/break-windows.{h,cpp}` | `BreakWindowData` carries the fork-only `secondsFromBreakEndToNextBigBreak` (next big break countdown); `BreakWindowData::create()` and the convenience `create()` overload take it as an extra optional argument, nulled for big breaks |
 | `packaging/linux/CMakeLists.txt` | Sets `CPACK_DEBIAN_PACKAGE_VERSION` to `<version>+git<commit-date>.<hash>[.dirty<configure-time>]` so rebuilds at an unchanged upstream version still look newer to apt |
 
 `postponeMaxMinutePercent` (default 1000, UI max raised to 1000) is kept **only** so upstream code that reads it keeps compiling — it is not meant to constrain postponing. Deleting it breaks `buildPostponeMenu()` on the next merge.
@@ -113,7 +114,7 @@ Deliberate differences to preserve when merging upstream:
 
 When resolving a conflict in these areas: take upstream's structure, then re-remove the `isPostponing` gate from `onIdleStart` and re-apply the preset cap. `AppStatePaused::exit()` now delegates to upstream's `AppData::settlePauseAfterResume()`, which discards the postpone itself when a pause outlasts the would-be break — the fork's own `resetPostpone()` in the refill branch is gone, so take upstream's version whole. Note that the accumulating `earlyBreak()` is load-bearing — postpone credit is `planned − actual`, and a postpone session can now be cut short by an early break more than once.
 
-Postpone behavior is covered in `test/test-app.cpp`: `postpone_multiple_times`, `postpone_after_early_break`, `postpone_longer_than_work_session`, `pause_during_postpone`, `long_pause_during_postpone_clears_postpone`, `postpone_does_not_shrink_next_sessions`, `postpone_shrinks_next_session_when_enabled`. Upstream's `idle_ignored_during_postpone` asserts the opposite of `pause_during_postpone` and is deleted on every merge; `settings_normalize_invalid_config` asserts the two postpone defaults and has to be re-pointed at the fork's. Tests that need the shrink to observe what they assert set `postponeShrinkNextPercent` to 100 themselves; `init()` rebuilds the deps per test, so that never leaks. Tray wiring has no coverage — tests link `sane-core` only, so the tray lives outside their reach and needs a manual click.
+Postpone behavior is covered in `test/test-app.cpp`: `postpone_multiple_times`, `postpone_after_early_break`, `postpone_longer_than_work_session`, `pause_during_postpone`, `long_pause_during_postpone_clears_postpone`, `postpone_does_not_shrink_next_sessions`, `postpone_shrinks_next_session_when_enabled`. Upstream's `idle_ignored_during_postpone` asserts the opposite of `pause_during_postpone` and is deleted on every merge; likewise upstream's `cli_rejects_postpone_when_already_postponing` in `test/test-command.cpp` is replaced by `cli_accepts_postpone_when_already_postponing`; `settings_normalize_invalid_config` asserts the two postpone defaults and has to be re-pointed at the fork's. Tests that need the shrink to observe what they assert set `postponeShrinkNextPercent` to 100 themselves; `init()` rebuilds the deps per test, so that never leaks. Tray wiring has no coverage — tests link `sane-core` only, so the tray lives outside their reach and needs a manual click.
 
 ### Platform-specific code
 

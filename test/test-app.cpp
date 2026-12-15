@@ -6,21 +6,28 @@
 #include <qtestcase.h>
 
 #include <QDateTime>
+#include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QSqlQuery>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QUrl>
+#include <memory>
 #include <optional>
 
 #include "core/app.h"
+#include "core/break-windows.h"
 #include "core/flags.h"
 #include "core/idle-time.h"
 #include "dummy.h"
 #include "gmock/gmock.h"
 
-using testing::Mock, testing::NiceMock, testing::_;
+using testing::AllOf, testing::Field, testing::Mock, testing::NiceMock, testing::Return,
+    testing::SaveArg, testing::_;
 
 static int sumTrackedSeconds(BreakDatabase* db, const QDate& from, const QDate& to) {
   int total = 0;
@@ -128,7 +135,9 @@ class TestApp : public QObject {
     app.start();
 
     // Break window will show
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.advance(app.trayData.secondsToNextBreak);
     // Correctly advaces to next break
     QCOMPARE(app.trayData.secondsToNextBreak, 0);
@@ -173,6 +182,29 @@ class TestApp : public QObject {
     int smallEvery = deps.preferences->smallEvery->get();
     QCOMPARE(app.trayData.secondsToNextBreak, smallEvery);
   }
+  void defer_force_break() {
+    NiceMock<DummyApp> app(deps);
+    deps.preferences->flashFor->set(30);
+    app.start();
+
+    app.advance(app.trayData.secondsToNextBreak);
+    QVERIFY(app.trayData.isBreaking);
+
+    // Advance 25s into the 30s prompt (5s left before force break)
+    app.advance(25);
+    app.deferForceBreak();
+
+    // Force break should now be 30s away instead of 5s away
+    EXPECT_CALL(*deps.breakWindows, showFullScreen()).Times(0);
+    app.advance(29);
+    QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
+
+    // A second call during the same break is a no-op
+    app.deferForceBreak();
+    EXPECT_CALL(*deps.breakWindows, showFullScreen()).Times(1);
+    app.advance(1);
+    QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
+  }
   // Advance a full cycle of breaks and see if small and big breaks are shown correctly
   void show_big_break() {
     NiceMock<DummyApp> app(deps);
@@ -187,11 +219,17 @@ class TestApp : public QObject {
       if (smallBreaksLeft > 0) {
         int secondsAfterBreak =
             smallEvery + (smallBreaksLeft - 1) * (smallEvery + smallFor);
-        EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _,
-                                               testing::Optional(secondsAfterBreak)));
+        EXPECT_CALL(
+            *deps.breakWindows,
+            create(AllOf(Field(&BreakWindowData::type, BreakType::Small),
+                         Field(&BreakWindowData::secondsFromBreakEndToNextBigBreak,
+                               testing::Optional(secondsAfterBreak)))));
       } else {
-        EXPECT_CALL(*deps.breakWindows,
-                    create(BreakType::Big, _, _, _, std::optional<int>{}));
+        EXPECT_CALL(
+            *deps.breakWindows,
+            create(AllOf(Field(&BreakWindowData::type, BreakType::Big),
+                         Field(&BreakWindowData::secondsFromBreakEndToNextBigBreak,
+                               std::optional<int>{}))));
       }
       app.advance(app.trayData.secondsToNextBreak);
       app.advanceToBreakEnd();
@@ -960,15 +998,21 @@ class TestApp : public QObject {
     app.start();
 
     // Verify we successfully triggered a big break
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Big)))
+        .Times(1);
     app.bigBreakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
     // Triggering small break instead is deleting previous windows and creating new ones
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    QSignalSpy stateSpy(&app, &AppContext::appStateChanged);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
     app.smallBreakInstead();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
+    QCOMPARE(stateSpy.count(), 1);
     // We are still in breaking mode. Verify the break has not magically ended.
     QVERIFY(app.trayData.isBreaking);
 
@@ -984,7 +1028,9 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
@@ -999,7 +1045,9 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
@@ -1012,7 +1060,9 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.breakNow();
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(0);
     deps.idleTimer->setIdle(true);
@@ -1026,7 +1076,9 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.breakNow();
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
     emit deps.systemMonitor->sleepEnded(1);
@@ -1118,7 +1170,7 @@ class TestApp : public QObject {
     QCOMPARE(app.currentState(), AppState::Meeting);
     QVERIFY(!app.trayData.pauseReasons);
   }
-  // System pause during meeting stays in Meeting
+  // System pause during meeting stays in Meeting and leaves no stale pause reasons
   void meeting_blocks_system_pause() {
     NiceMock<DummyApp> app(deps);
     app.start();
@@ -1127,6 +1179,11 @@ class TestApp : public QObject {
     emit deps.systemMonitor->pauseRequested(PauseReason::OnBattery);
 
     QCOMPARE(app.currentState(), AppState::Meeting);
+    QVERIFY(!app.trayData.pauseReasons);
+
+    app.endMeetingBreakLater(300);
+    QCOMPARE(app.currentState(), AppState::Normal);
+    QVERIFY(!app.trayData.pauseReasons);
   }
   // endMeetingBreakLater sets 5min countdown and big break
   void meeting_end_break_soon() {
@@ -1224,9 +1281,13 @@ class TestApp : public QObject {
 
     int numberOfBreaks = deps.preferences->bigAfter->get();
     EXPECT_CALL(*deps.breakWindows,
-                create(BreakType::Small, _, _, _, std::optional<int>{}))
+                create(AllOf(Field(&BreakWindowData::type, BreakType::Small),
+                             Field(&BreakWindowData::secondsFromBreakEndToNextBigBreak,
+                                   std::optional<int>{}))))
         .Times(numberOfBreaks);
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _, _)).Times(0);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Big)))
+        .Times(0);
     for (int j = 0; j < numberOfBreaks; j++) {
       app.advance(app.trayData.secondsToNextBreak);
       app.advanceToBreakEnd();
@@ -1248,7 +1309,9 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.bigBreakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
   }
@@ -1541,7 +1604,9 @@ class TestApp : public QObject {
     deps.preferences->focusSmallEvery->set(600);
     deps.preferences->focusSmallFor->set(10);
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.startFocus(4, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isBreaking);
@@ -1692,7 +1757,10 @@ class TestApp : public QObject {
 
     int normalSmallBreaksBeforeBig = app.trayData.smallBreaksBeforeBigBreak;
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(AllOf(Field(&BreakWindowData::type, BreakType::Small),
+                             Field(&BreakWindowData::totalSeconds, 10))))
+        .Times(1);
     app.startFocus(1, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     app.advanceToBreakEnd();
@@ -1700,7 +1768,10 @@ class TestApp : public QObject {
     // Focus entry break advances the focus-only cycle, so the next focus break is big.
     QCOMPARE(app.trayData.smallBreaksBeforeBigBreak, 0);
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Big, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(AllOf(Field(&BreakWindowData::type, BreakType::Big),
+                             Field(&BreakWindowData::totalSeconds, 20))))
+        .Times(1);
     app.advance(app.trayData.secondsToNextBreak);
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     app.advanceToBreakEnd();
@@ -1763,14 +1834,19 @@ class TestApp : public QObject {
     app.start();
 
     // Start a normal break
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isBreaking);
 
     // Enter focus mode during the break — break should restart
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, 10, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(AllOf(Field(&BreakWindowData::type, BreakType::Small),
+                             Field(&BreakWindowData::totalSeconds, 10))))
+        .Times(1);
     app.startFocus(3, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isBreaking);
@@ -1797,7 +1873,10 @@ class TestApp : public QObject {
 
     // Enter focus during this break-after-postpone
     EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, 10, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(AllOf(Field(&BreakWindowData::type, BreakType::Small),
+                             Field(&BreakWindowData::totalSeconds, 10))))
+        .Times(1);
     app.startFocus(3, "deep work");
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
     QVERIFY(app.trayData.isFocusMode);
@@ -1831,7 +1910,9 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
@@ -1891,7 +1972,9 @@ class TestApp : public QObject {
     NiceMock<DummyApp> app(deps);
     app.start();
 
-    EXPECT_CALL(*deps.breakWindows, create(BreakType::Small, _, _, _, _)).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
     app.breakNow();
     QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
 
@@ -1925,6 +2008,340 @@ class TestApp : public QObject {
     QCOMPARE(app.trayData.meetingSecondsRemaining, 1400);
     QVERIFY(app.trayData.isInMeeting);
     QVERIFY(Mock::VerifyAndClearExpectations(deps.meetingPrompt));
+  }
+  // Re-entering break via smallBreakInstead creates a fresh state so a synchronous
+  // idleStart from setIdleDetection() during enter() cannot touch the exited phase.
+  void idle_start_during_break_reentry_is_handled_safely() {
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    app.bigBreakNow();
+    QVERIFY(app.trayData.isBreaking);
+
+    deps.idleTimer->setEmitIdleStartOnDetection(true);
+    EXPECT_CALL(*deps.breakWindows, destroy()).Times(1);
+    EXPECT_CALL(*deps.breakWindows,
+                create(Field(&BreakWindowData::type, BreakType::Small)))
+        .Times(1);
+    EXPECT_CALL(*deps.breakWindows, showFullScreen()).Times(1);
+    app.smallBreakInstead();
+    QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
+    QVERIFY(app.trayData.isBreaking);
+  }
+  // A non-idle pause arriving during PostBreakIdle is preserved when idle ends.
+  void pause_during_post_break_idle_transitions_to_paused_on_idle_end() {
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    app.breakNow();
+    deps.idleTimer->setIdle(true);
+    app.advanceToBreakEnd();
+    QCOMPARE(app.currentState(), AppState::PostBreakIdle);
+
+    emit deps.systemMonitor->pauseRequested(PauseReason::OnBattery);
+    QCOMPARE(app.currentState(), AppState::PostBreakIdle);
+    QVERIFY(app.trayData.pauseReasons.testFlag(PauseReason::OnBattery));
+
+    deps.idleTimer->setIdle(false);
+    QCOMPARE(app.currentState(), AppState::Paused);
+    QCOMPARE(app.trayData.pauseReasons, PauseReasons(PauseReason::OnBattery));
+  }
+  // A non-idle pause that starts and ends during PostBreakIdle lets idleEnd return
+  // directly to Normal without entering Paused.
+  void pause_and_resume_during_post_break_idle_returns_to_normal() {
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    app.breakNow();
+    deps.idleTimer->setIdle(true);
+    app.advanceToBreakEnd();
+    QCOMPARE(app.currentState(), AppState::PostBreakIdle);
+
+    emit deps.systemMonitor->pauseRequested(PauseReason::OnBattery);
+    QVERIFY(app.trayData.pauseReasons.testFlag(PauseReason::OnBattery));
+    emit deps.systemMonitor->resumeRequested(PauseReason::OnBattery);
+    QVERIFY(!app.trayData.pauseReasons.testFlag(PauseReason::OnBattery));
+
+    deps.idleTimer->setIdle(false);
+    QCOMPARE(app.currentState(), AppState::Normal);
+    QVERIFY(!app.trayData.pauseReasons);
+  }
+  void postpone_rules_match_core_calculations() {
+    deps.preferences->smallEvery->set(1200);
+    deps.preferences->smallFor->set(20);
+    deps.preferences->bigBreakEnabled->set(true);
+    deps.preferences->bigFor->set(60);
+    deps.preferences->postponeMaxMinutePercent->set(50);
+    deps.preferences->postponeExtendBreakPercent->set(100);
+    deps.preferences->postponeShrinkNextPercent->set(50);
+
+    QCOMPARE(PostponeRules::maxPostponeMinutes(deps.preferences), 10);
+
+    AppData data(nullptr, deps.preferences);
+    data.schedule().postpone(300);
+    PostponeImpact impact = PostponeRules::calculateImpact(deps.preferences, 300);
+    QCOMPARE(impact.breakExtensionSeconds, 15);
+    QCOMPARE(impact.nextSessionShrinkSeconds, 150);
+    QCOMPARE(data.breakDuration(), 20 + impact.breakExtensionSeconds);
+
+    BreakCompletion completion = data.completeBreak();
+    QCOMPARE(completion.nextSessionAdjustedSeconds,
+             1200 - impact.nextSessionShrinkSeconds);
+  }
+  void postpone_rejected_during_meeting() {
+    NiceMock<DummyApp> app(deps);
+    app.start();
+    app.startMeeting(600, "standup");
+
+    QCOMPARE(app.canPostpone(), CommandError::PostponeDuringMeeting);
+    QCOMPARE(app.postpone(300), CommandError::PostponeDuringMeeting);
+    QCOMPARE(app.currentState(), AppState::Meeting);
+    QVERIFY(app.trayData.isInMeeting);
+  }
+  void end_focus_rejected_when_inactive() {
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    QCOMPARE(app.endFocus(), CommandError::FocusNotActive);
+    QCOMPARE(app.currentState(), AppState::Normal);
+    QVERIFY(!app.trayData.isBreaking);
+  }
+  void end_focus_during_post_break_idle_triggers_final_break() {
+    deps.preferences->focusSmallEvery->set(600);
+    deps.preferences->focusSmallFor->set(10);
+    deps.preferences->focusBigBreakEnabled->set(false);
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    app.startFocus(3, "deep work");
+    deps.idleTimer->setIdle(true);
+    app.advanceToBreakEnd();
+    QCOMPARE(app.currentState(), AppState::PostBreakIdle);
+
+    QCOMPARE(app.endFocus(), CommandError::None);
+    QCOMPARE(app.currentState(), AppState::Break);
+    QVERIFY(app.trayData.isBreaking);
+
+    app.advanceToBreakEnd();
+    QVERIFY(!app.trayData.isFocusMode);
+  }
+  void preferences_owns_settings_and_qsettings() {
+    std::unique_ptr<SanePreferences> prefs(tempPreferences());
+    QPointer<QSettings> qsettings(prefs->settings);
+    QPointer<SettingWithSignal> smallEvery(prefs->smallEvery);
+    QPointer<SettingWithSignal> quickBreak(prefs->quickBreak);
+    QCOMPARE(qsettings->parent(), prefs.get());
+    QCOMPARE(smallEvery->parent(), prefs.get());
+    QCOMPARE(quickBreak->parent(), prefs.get());
+
+    prefs.reset();
+    QVERIFY(qsettings.isNull());
+    QVERIFY(smallEvery.isNull());
+    QVERIFY(quickBreak.isNull());
+  }
+  void lifecycle_hooks_fire_on_break_and_pause_transitions() {
+    deps.preferences->smallFor->set(20);
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    QMap<QString, QString> expectedBreakEnv = {
+        {"SANE_BREAK_TYPE", "small"},
+        {"SANE_BREAK_DURATION", "20"},
+    };
+    QMap<QString, QString> expectedEndEnv = expectedBreakEnv;
+    expectedEndEnv.insert("SANE_BREAK_COMPLETED", "1");
+
+    {
+      testing::InSequence seq;
+      EXPECT_CALL(app, doRunHook(QString("break-start"), expectedBreakEnv)).Times(1);
+      EXPECT_CALL(app, doRunHook(QString("break-prompt"), expectedBreakEnv)).Times(1);
+      EXPECT_CALL(app, doRunHook(QString("break-fullscreen"), expectedBreakEnv))
+          .Times(1);
+      EXPECT_CALL(app, doRunHook(QString("break-end"), expectedEndEnv)).Times(1);
+    }
+
+    app.advance(app.trayData.secondsToNextBreak);
+    deps.idleTimer->setIdle(true);
+    app.advanceToBreakEnd();
+    deps.idleTimer->setIdle(false);
+    QVERIFY(Mock::VerifyAndClearExpectations(&app));
+
+    QMap<QString, QString> expectedPauseEnv = {
+        {"SANE_BREAK_PAUSE_REASONS", "external-control"},
+    };
+    {
+      testing::InSequence seq;
+      EXPECT_CALL(app, doRunHook(QString("pause-start"), expectedPauseEnv)).Times(1);
+      EXPECT_CALL(app, doRunHook(QString("pause-end"), expectedPauseEnv)).Times(1);
+    }
+    app.pauseByExternalControl();
+    app.resumeFromExternalControl();
+    QVERIFY(Mock::VerifyAndClearExpectations(&app));
+  }
+  void lifecycle_hooks_report_incomplete_break_and_big_break_type() {
+    deps.preferences->smallEvery->set(600);
+    deps.preferences->smallFor->set(20);
+    deps.preferences->bigBreakEnabled->set(true);
+    deps.preferences->bigAfter->set(1);
+    deps.preferences->bigFor->set(60);
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    QMap<QString, QString> expectedBigEnv = {
+        {"SANE_BREAK_TYPE", "big"},
+        {"SANE_BREAK_DURATION", "60"},
+    };
+    QMap<QString, QString> expectedIncompleteEndEnv = expectedBigEnv;
+    expectedIncompleteEndEnv.insert("SANE_BREAK_COMPLETED", "0");
+
+    {
+      testing::InSequence seq;
+      EXPECT_CALL(app, doRunHook(QString("break-start"), expectedBigEnv)).Times(1);
+      EXPECT_CALL(app, doRunHook(QString("break-prompt"), expectedBigEnv)).Times(1);
+      EXPECT_CALL(app, doRunHook(QString("break-end"), expectedIncompleteEndEnv))
+          .Times(1);
+    }
+
+    app.bigBreakNow();
+    QCOMPARE(app.postpone(300), CommandError::None);
+    QVERIFY(Mock::VerifyAndClearExpectations(&app));
+  }
+  void break_window_data_customization_json_roundtrip_and_validation() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QString validImgPath = tempDir.filePath("bg.png");
+    {
+      QFile f(validImgPath);
+      QVERIFY(f.open(QIODevice::WriteOnly));
+      f.write("fake-image");
+    }
+
+    deps.preferences->smallMessages->set({"Take a breather"});
+    deps.preferences->smallBackgroundColor->set(QColor::fromString("#ff2e3440"));
+    deps.preferences->smallFlashColor->set(QColor::fromString("#64ebcb8b"));
+    deps.preferences->messageColor->set(QColor::fromString("#ffeceff4"));
+    deps.preferences->countDownColor->set(QColor::fromString("#ffd8dee9"));
+    deps.preferences->smallBackgroundImage->set("file:///default/image.png");
+    deps.preferences->smallBreakShowProgressBar->set(true);
+    deps.preferences->smallBreakShowCountdown->set(true);
+    deps.preferences->smallBreakShowClock->set(false);
+    deps.preferences->smallBreakShowEndTime->set(false);
+    deps.preferences->smallBreakShowButtons->set(true);
+
+    BreakWindowData data =
+        BreakWindowData::create(BreakType::Small, deps.preferences, 20, false);
+    QJsonObject defaultJson = data.toCustomizationJson();
+
+    QCOMPARE(defaultJson["message"].toObject()["fullScreen"].toString(),
+             QString("Take a breather"));
+    QCOMPARE(defaultJson["theme"].toObject()["background"].toString(),
+             QString("#ff2e3440"));
+    QCOMPARE(defaultJson["theme"].toObject()["flash"].toString(), QString("#64ebcb8b"));
+    QCOMPARE(defaultJson["theme"].toObject()["messageColor"].toString(),
+             QString("#ffeceff4"));
+    QCOMPARE(defaultJson["theme"].toObject()["countDownColor"].toString(),
+             QString("#ffd8dee9"));
+    QCOMPARE(defaultJson["theme"].toObject()["backgroundImage"].toString(),
+             QString("file:///default/image.png"));
+    QCOMPARE(defaultJson["show"].toObject()["progressBar"].toBool(), true);
+    QCOMPARE(defaultJson["show"].toObject()["clock"].toBool(), false);
+
+    // Valid partial overrides + existing file path
+    data.applyCustomizationJson({
+        {"message", QJsonObject{{"prompt", "Custom prompt"},
+                                {"fullScreen", "Custom full screen"}}},
+        {"theme", QJsonObject{{"background", "#80112233"},
+                              {"flash", "#40aabbcc"},
+                              {"messageColor", "#ff00ff00"},
+                              {"countDownColor", "#ff0000ff"},
+                              {"backgroundImage", validImgPath}}},
+        {"show", QJsonObject{{"progressBar", false},
+                             {"countdown", false},
+                             {"clock", true},
+                             {"endTime", true},
+                             {"buttons", false}}},
+    });
+    QCOMPARE(data.message.prompt, QString("Custom prompt"));
+    QCOMPARE(data.message.fullScreen, QString("Custom full screen"));
+    QCOMPARE(data.theme.background, QColor::fromString("#80112233"));
+    QCOMPARE(data.theme.flash, QColor::fromString("#40aabbcc"));
+    QCOMPARE(data.theme.messageColor, QColor::fromString("#ff00ff00"));
+    QCOMPARE(data.theme.countDownColor, QColor::fromString("#ff0000ff"));
+    QCOMPARE(data.theme.backgroundImage, validImgPath);
+    QCOMPARE(data.show.prograssBar, false);
+    QCOMPARE(data.show.countdown, false);
+    QCOMPARE(data.show.clock, true);
+    QCOMPARE(data.show.endTime, true);
+    QCOMPARE(data.show.buttons, false);
+
+    // Invalid colors, non-existing file, directory path, and wrong JSON types are
+    // ignored
+    data.applyCustomizationJson({
+        {"message", QJsonObject{{"prompt", 123}, {"fullScreen", true}}},
+        {"theme", QJsonObject{{"background", "not-a-color"},
+                              {"backgroundImage", tempDir.filePath("missing.png")}}},
+        {"show", QJsonObject{{"progressBar", "no"}, {"clock", 1}}},
+    });
+    QCOMPARE(data.message.prompt, QString("Custom prompt"));
+    QCOMPARE(data.message.fullScreen, QString("Custom full screen"));
+    QCOMPARE(data.theme.background, QColor::fromString("#80112233"));
+    QCOMPARE(data.theme.backgroundImage, validImgPath);
+    QCOMPARE(data.show.prograssBar, false);
+    QCOMPARE(data.show.clock, true);
+
+    // Directory path (exists, but not a file) is ignored
+    data.applyCustomizationJson(
+        {{"theme", QJsonObject{{"backgroundImage", tempDir.path()}}}});
+    QCOMPARE(data.theme.backgroundImage, validImgPath);
+
+    // Clearing image with "" works, and file:// URL to existing file resolves
+    data.applyCustomizationJson({{"theme", QJsonObject{{"backgroundImage", ""}}}});
+    QCOMPARE(data.theme.backgroundImage, QString(""));
+
+    QString fileUrl = QUrl::fromLocalFile(validImgPath).toString();
+    data.applyCustomizationJson({{"theme", QJsonObject{{"backgroundImage", fileUrl}}}});
+    QCOMPARE(data.theme.backgroundImage, validImgPath);
+  }
+  void break_customize_hook_runs_before_break_start_and_applies_overrides() {
+    deps.preferences->smallFor->set(25);
+    deps.preferences->smallMessages->set({"Default message"});
+    NiceMock<DummyApp> app(deps);
+    app.start();
+
+    QMap<QString, QString> expectedEnv = {
+        {"SANE_BREAK_TYPE", "small"},
+        {"SANE_BREAK_DURATION", "25"},
+    };
+    QJsonObject overrideJson = {
+        {"message", QJsonObject{{"fullScreen", "Hooked break message"}}},
+        {"theme", QJsonObject{{"background", "#ff123456"}}},
+        {"show", QJsonObject{{"clock", true}, {"buttons", false}}},
+    };
+
+    QJsonObject capturedInput;
+    BreakWindowData capturedWindowData;
+    {
+      testing::InSequence seq;
+      EXPECT_CALL(app, doRunCustomizeHook(QString("break-customize"), _, expectedEnv))
+          .WillOnce(testing::DoAll(SaveArg<1>(&capturedInput), Return(overrideJson)));
+      EXPECT_CALL(*deps.breakWindows, create(_))
+          .WillOnce(SaveArg<0>(&capturedWindowData));
+      EXPECT_CALL(app, doRunHook(QString("break-start"), expectedEnv)).Times(1);
+      EXPECT_CALL(app, doRunHook(QString("break-prompt"), expectedEnv)).Times(1);
+    }
+
+    app.breakNow();
+    QVERIFY(Mock::VerifyAndClearExpectations(&app));
+    QVERIFY(Mock::VerifyAndClearExpectations(deps.breakWindows));
+
+    QCOMPARE(capturedInput["message"].toObject()["fullScreen"].toString(),
+             QString("Default message"));
+    QCOMPARE(capturedWindowData.type, BreakType::Small);
+    QCOMPARE(capturedWindowData.totalSeconds, 25);
+    QCOMPARE(capturedWindowData.message.fullScreen, QString("Hooked break message"));
+    QCOMPARE(capturedWindowData.theme.background, QColor::fromString("#ff123456"));
+    QCOMPARE(capturedWindowData.show.clock, true);
+    QCOMPARE(capturedWindowData.show.buttons, false);
   }
 };
 

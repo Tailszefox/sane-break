@@ -31,6 +31,13 @@ endforeach()
 # sane-idle static library.
 target_sources(test-idle-reader PRIVATE ${CMAKE_SOURCE_DIR}/src/idle/idle-reader.cpp)
 
+add_executable(
+  test-pref-window test-pref-window.cpp ${CMAKE_SOURCE_DIR}/resources/index.qrc
+)
+target_link_libraries(test-pref-window PRIVATE Qt::Test sane-gui)
+add_test(NAME test-pref-window COMMAND test-pref-window)
+add_dependencies(check test-pref-window)
+
 # Screenshot harness (not part of check target)
 add_executable(
   test-screenshot test-screenshot.cpp ${CMAKE_SOURCE_DIR}/resources/index.qrc
@@ -41,6 +48,7 @@ add_custom_target(
   screenshot
   COMMAND
     ${CMAKE_COMMAND} -E env "QT_QPA_PLATFORM=offscreen:size=1920x1080"
-    "SCREENSHOT_DIR=${CMAKE_SOURCE_DIR}/screenshots" $<TARGET_FILE:test-screenshot>
+    "QT_SCALE_FACTOR=2" "SCREENSHOT_DIR=${CMAKE_SOURCE_DIR}/screenshots"
+    $<TARGET_FILE:test-screenshot>
   DEPENDS test-screenshot
 )

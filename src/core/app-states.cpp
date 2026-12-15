@@ -30,10 +30,17 @@ QJsonObject pausedSpanData(PauseReasons reasons) {
   return {{"reasons", QJsonArray::fromStringList(pauseReasonIds(reasons))}};
 }
 
+QMap<QString, QString> breakHookEnv(BreakType breakType, int durationSeconds) {
+  return {
+      {"SANE_BREAK_TYPE", breakType == BreakType::Big ? "big" : "small"},
+      {"SANE_BREAK_DURATION", QString::number(durationSeconds)},
+  };
+}
+
 }  // namespace
 
-void AppContext::transitionTo(std::unique_ptr<AppState> state) {
-  if (m_currentState && m_currentState->getID() == state->getID()) {
+void AppContext::transitionTo(std::unique_ptr<AppState> state, bool force) {
+  if (!force && m_currentState && m_currentState->getID() == state->getID()) {
     return;  // no need to transition
   }
   if (m_currentState) m_currentState->exit(this);
@@ -96,11 +103,9 @@ void AppContext::onSleepEnd(int sleptSeconds) {
   onResumeRequest(PauseReason::Sleep);
 }
 void AppContext::onPauseRequest(PauseReasons reasons) {
-  data->pause().addReasons(reasons);
   m_currentState->onPauseRequest(this, reasons);
 }
 void AppContext::onResumeRequest(PauseReasons reasons) {
-  data->pause().removeReasons(reasons);
   m_currentState->onResumeRequest(this, reasons);
 }
 
@@ -148,10 +153,11 @@ void AppStateNormal::onIdleStart(AppContext* app) {
   app->data->pause().addReasons(PauseReason::Idle);
   app->transitionTo(std::make_unique<AppStatePaused>());
 }
-void AppStateNormal::onPauseRequest(AppContext* app, PauseReasons) {
+void AppStateNormal::onPauseRequest(AppContext* app, PauseReasons reasons) {
   // Explicit pause requests (meeting apps, battery, external control, ...) are
   // honored even while a break is postponed: a user-configured pause takes
   // precedence over the postponed break.
+  app->data->pause().addReasons(reasons);
   app->transitionTo(std::make_unique<AppStatePaused>());
 }
 void AppStateNormal::onMenuAction(AppContext* app, MenuAction action) {
@@ -177,6 +183,8 @@ void AppStatePaused::enter(AppContext* app) {
   m_currentSpanReasons = app->data->pause().reasons();
   m_currentSpanType = effectivePauseSpanType(m_currentSpanReasons);
   app->openCurrentSpan(m_currentSpanType, pausedSpanData(m_currentSpanReasons));
+  app->doRunHook("pause-start", {{"SANE_BREAK_PAUSE_REASONS",
+                                  pauseReasonIds(m_currentSpanReasons).join(",")}});
 }
 
 /* To avoid immediate breaks after break resume, we consider the user have already
@@ -184,6 +192,8 @@ void AppStatePaused::enter(AppContext* app) {
  * have configured `resetAfterPause`, we just reset it.
  */
 void AppStatePaused::exit(AppContext* app) {
+  app->doRunHook("pause-end", {{"SANE_BREAK_PAUSE_REASONS",
+                                pauseReasonIds(m_currentSpanReasons).join(",")}});
   app->closeCurrentSpan(pausedSpanData(m_currentSpanReasons));
   app->data->settlePauseAfterResume();
   // Ensure pause reasons are cleared on exit
@@ -191,62 +201,39 @@ void AppStatePaused::exit(AppContext* app) {
   m_currentSpanType.clear();
   m_currentSpanReasons = {};
 }
-void AppStatePaused::tick(AppContext* app) { app->data->pause().tickSecondsPaused(); }
-void AppStatePaused::onIdleStart(AppContext* app) {
-  app->data->pause().addReasons(PauseReason::Idle);
-  m_currentSpanReasons |= app->data->pause().reasons();
-  QString nextSpanType = effectivePauseSpanType(app->data->pause().reasons());
+void AppStatePaused::syncPauseSpan(AppContext* app) {
+  PauseReasons reasons = app->data->pause().reasons();
+  if (!reasons) {
+    app->transitionTo(std::make_unique<AppStateNormal>());
+    return;
+  }
+  m_currentSpanReasons |= reasons;
+  QString nextSpanType = effectivePauseSpanType(reasons);
   if (nextSpanType != m_currentSpanType) {
     app->closeCurrentSpan(pausedSpanData(m_currentSpanReasons));
     m_currentSpanType = nextSpanType;
-    m_currentSpanReasons = app->data->pause().reasons();
+    m_currentSpanReasons = reasons;
     app->openCurrentSpan(m_currentSpanType, pausedSpanData(m_currentSpanReasons));
   }
+}
+void AppStatePaused::tick(AppContext* app) { app->data->pause().tickSecondsPaused(); }
+void AppStatePaused::onIdleStart(AppContext* app) {
+  app->data->pause().addReasons(PauseReason::Idle);
+  syncPauseSpan(app);
 }
 void AppStatePaused::onIdleEnd(AppContext* app) {
   // We need to clear screenLockTimer when going through break -> paused -> idleEnd
   app->screenLockTimer->stop();
   app->data->pause().removeReasons(PauseReason::Idle);
-  if (app->data->pause().reasons()) {
-    QString nextSpanType = effectivePauseSpanType(app->data->pause().reasons());
-    if (nextSpanType != m_currentSpanType) {
-      app->closeCurrentSpan(pausedSpanData(m_currentSpanReasons));
-      m_currentSpanType = nextSpanType;
-      m_currentSpanReasons = app->data->pause().reasons();
-      app->openCurrentSpan(m_currentSpanType, pausedSpanData(m_currentSpanReasons));
-    } else {
-      m_currentSpanReasons |= app->data->pause().reasons();
-    }
-  }
-  if (!app->data->pause().reasons()) {
-    app->transitionTo(std::make_unique<AppStateNormal>());
-  }
+  syncPauseSpan(app);
 }
-void AppStatePaused::onPauseRequest(AppContext* app, PauseReasons) {
-  m_currentSpanReasons |= app->data->pause().reasons();
-  QString nextSpanType = effectivePauseSpanType(app->data->pause().reasons());
-  if (nextSpanType == m_currentSpanType) return;
-
-  app->closeCurrentSpan(pausedSpanData(m_currentSpanReasons));
-  m_currentSpanType = nextSpanType;
-  m_currentSpanReasons = app->data->pause().reasons();
-  app->openCurrentSpan(m_currentSpanType, pausedSpanData(m_currentSpanReasons));
+void AppStatePaused::onPauseRequest(AppContext* app, PauseReasons reasons) {
+  app->data->pause().addReasons(reasons);
+  syncPauseSpan(app);
 }
-void AppStatePaused::onResumeRequest(AppContext* app, PauseReasons) {
-  if (app->data->pause().reasons()) {
-    QString nextSpanType = effectivePauseSpanType(app->data->pause().reasons());
-    if (nextSpanType != m_currentSpanType) {
-      app->closeCurrentSpan(pausedSpanData(m_currentSpanReasons));
-      m_currentSpanType = nextSpanType;
-      m_currentSpanReasons = app->data->pause().reasons();
-      app->openCurrentSpan(m_currentSpanType, pausedSpanData(m_currentSpanReasons));
-    } else {
-      m_currentSpanReasons |= app->data->pause().reasons();
-    }
-  }
-  if (!app->data->pause().reasons()) {
-    app->transitionTo(std::make_unique<AppStateNormal>());
-  }
+void AppStatePaused::onResumeRequest(AppContext* app, PauseReasons reasons) {
+  app->data->pause().removeReasons(reasons);
+  syncPauseSpan(app);
 }
 void AppStatePaused::onMenuAction(AppContext* app, MenuAction action) {
   if (std::get_if<Action::EnableBreaks>(&action)) {
@@ -261,8 +248,9 @@ void AppStatePaused::onMenuAction(AppContext* app, MenuAction action) {
 }
 
 void AppStateBreak::enter(AppContext* app) {
-  app->openCurrentSpan(
-      "break", {{"type", app->data->breakType() == BreakType::Big ? "big" : "small"}});
+  breakType = app->data->breakType();
+  app->openCurrentSpan("break",
+                       {{"type", breakType == BreakType::Big ? "big" : "small"}});
   data = std::make_unique<BreaksData>(dataInit(app));
   // On focus entry break, exhaust force break exits so the exit button is hidden
   if (app->data->focus().isActive() && !app->data->focus().entryBreakDone()) {
@@ -277,14 +265,20 @@ void AppStateBreak::enter(AppContext* app) {
   // user is active — we need to detect actual presence to drive phase transitions
   // (prompt ↔ full-screen), force-break escalation, and post-break auto-close.
   app->idleTimer->setIdleDetection(2000, IdleMode::InputOnly);
-  app->breakWindows->create(app->data->breakType(), app->preferences,
-                            data->totalSeconds(),
-                            app->data->schedule().isBreakExtendedByPostpone(),
-                            app->data->secondsFromBreakEndToNextBigBreak());
+  QMap<QString, QString> hookEnv = breakHookEnv(breakType, data->totalSeconds());
+  BreakWindowData windowData =
+      BreakWindowData::create(breakType, app->preferences, data->totalSeconds(),
+                              app->data->schedule().isBreakExtendedByPostpone(),
+                              app->data->secondsFromBreakEndToNextBigBreak());
+  QJsonObject overrides = app->doRunCustomizeHook(
+      "break-customize", windowData.toCustomizationJson(), hookEnv);
+  windowData.applyCustomizationJson(overrides);
+  app->breakWindows->create(windowData);
   // Ensure we set the time at least once to initialize the UI in case user is idle and
   // no tick occurs
   app->breakWindows->setTime(data->remainingSeconds());
-  app->breakWindows->playEnterSound(app->data->breakType(), app->preferences);
+  app->breakWindows->playEnterSound(breakType, app->preferences);
+  app->doRunHook("break-start", hookEnv);
   if (app->idleTimer->isIdle()) {
     this->transitionTo(app, std::make_unique<BreakPhaseFullScreen>());
   } else {
@@ -293,7 +287,11 @@ void AppStateBreak::enter(AppContext* app) {
 }
 void AppStateBreak::exit(AppContext* app) {
   if (m_currentPhase) m_currentPhase->exit(app, this);
-  app->closeCurrentSpan({{"normal-exit", (data->remainingSeconds() <= 0)}});
+  const bool normalExit = data->remainingSeconds() <= 0;
+  QMap<QString, QString> hookEnv = breakHookEnv(breakType, data->totalSeconds());
+  hookEnv.insert("SANE_BREAK_COMPLETED", normalExit ? "1" : "0");
+  app->doRunHook("break-end", hookEnv);
+  app->closeCurrentSpan({{"normal-exit", normalExit}});
   if (!m_preserveBreakWindowsOnExit) app->breakWindows->destroy();
   m_preserveBreakWindowsOnExit = false;
 }
@@ -316,16 +314,12 @@ void AppStateBreak::onIdleEnd(AppContext* app) {
 }
 void AppStateBreak::onPauseRequest(AppContext* app, PauseReasons reasons) {
   // An absence pause (idle, a locked screen) must not exit the break: the break tracks
-  // presence on its own. Drop the reason AppContext already recorded - a leftover would
-  // report a stale "paused" state (tray and CLI) after the break ends without ever
-  // pausing the countdown, which is driven by the state machine, not by the reason set.
+  // presence on its own, so ignore it without recording a stale pause reason.
   const PauseReasons needsAttending = reasons & ~AbsencePauseReasons;
-  if (!needsAttending) {
-    app->data->pause().removeReasons(reasons);
-    return;
-  }
+  if (!needsAttending) return;
   // For other pause requests, finish current break and transition to paused state
   this->completeBreak(app);
+  app->data->pause().addReasons(reasons);
   app->transitionTo(std::make_unique<AppStatePaused>());
 }
 BreaksDataInit AppStateBreak::dataInit(AppContext* app) {
@@ -342,22 +336,20 @@ BreaksDataInit AppStateBreak::dataInit(AppContext* app) {
 }
 void AppStateBreak::onMenuAction(AppContext* app, MenuAction action) {
   if (std::get_if<Action::SmallBreakInstead>(&action)) {
-    this->exit(app);
     app->data->makeNextBreakLastSmallBeforeBig();
     app->db->logEvent("break::small-instead");
-    this->enter(app);
+    app->transitionTo(std::make_unique<AppStateBreak>(), /*force=*/true);
   } else if (std::get_if<Action::ExitForceBreak>(&action)) {
     data->init(dataInit(app));
     data->recordForceBreakExit();
     app->db->logEvent("break::exit-force");
     this->transitionTo(app, std::make_unique<BreakPhasePrompt>());
-  } else if (std::get_if<Action::ReenterBreak>(&action)) {
-    this->exit(app);
-    this->enter(app);
+  } else if (std::get_if<Action::DeferForceBreak>(&action)) {
+    data->deferForceBreak();
   }
 }
 
-void BreakPhasePrompt::enter(AppContext* app, AppStateBreak*) {
+void BreakPhasePrompt::enter(AppContext* app, AppStateBreak* breakState) {
   m_spanId = app->db->openSpan("flash");
   app->breakWindows->showFlashPrompt();
   app->breakWindows->showButtons(AbstractBreakWindows::Button::ExitForceBreak |
@@ -366,6 +358,8 @@ void BreakPhasePrompt::enter(AppContext* app, AppStateBreak*) {
                                  false);
   // screenLockTimer should only be active in BreakPhaseFullScreen and AppStatePaused
   app->screenLockTimer->stop();
+  app->doRunHook("break-prompt",
+                 breakHookEnv(breakState->breakType, breakState->data->totalSeconds()));
 }
 void BreakPhasePrompt::exit(AppContext* app, AppStateBreak*) {
   app->db->closeSpan(m_spanId);
@@ -389,6 +383,8 @@ void BreakPhaseFullScreen::enter(AppContext* app, AppStateBreak* breakState) {
   if (int secs = app->preferences->autoScreenLock->get(); secs > 0) {
     app->screenLockTimer->start(secs * 1000);
   }
+  app->doRunHook("break-fullscreen",
+                 breakHookEnv(breakState->breakType, breakState->data->totalSeconds()));
 }
 void BreakPhaseFullScreen::tick(AppContext* app, AppStateBreak* breakState) {
   breakState->data->tickRemainingTime();
@@ -409,10 +405,7 @@ void BreakPhaseFullScreen::tick(AppContext* app, AppStateBreak* breakState) {
     if (app->idleTimer->isIdle() && !inhibitorCountsAsActivity) {
       // Check if window should auto-close based on preferences and break type
       bool keepWindowOpen =
-          (breakType == BreakType::Small &&
-           !app->preferences->autoCloseWindowAfterSmallBreak->get()) ||
-          (breakType == BreakType::Big &&
-           !app->preferences->autoCloseWindowAfterBigBreak->get());
+          !app->preferences->breakSettings(breakType).autoCloseWindow->get();
       app->data->postBreak().setPending(completion);
       breakState->preserveBreakWindowsOnExit(keepWindowOpen);
       app->transitionTo(std::make_unique<AppStatePostBreakIdle>(keepWindowOpen));
@@ -503,6 +496,23 @@ bool AppStatePostBreakIdle::onSleepEnd(AppContext* app, int sleptSeconds) {
                        {{"reasons", QJsonArray{pauseReasonId(PauseReason::Idle)}}});
   app->data->postBreak().addIdleSeconds(sleptSeconds);
   return true;
+}
+
+void AppStatePostBreakIdle::onPauseRequest(AppContext* app, PauseReasons reasons) {
+  app->data->pause().addReasons(reasons);
+}
+
+void AppStatePostBreakIdle::onMenuAction(AppContext* app, MenuAction action) {
+  if (std::get_if<Action::EndFocus>(&action)) {
+    app->data->pause().clearReasons();
+    app->data->focus().setCyclesRemaining(1);
+    app->data->schedule().earlyBreak();
+    app->transitionTo(std::make_unique<AppStateBreak>());
+  }
+}
+
+void AppStatePostBreakIdle::onResumeRequest(AppContext* app, PauseReasons reasons) {
+  app->data->pause().removeReasons(reasons);
 }
 
 void AppStateMeeting::enter(AppContext* app) {

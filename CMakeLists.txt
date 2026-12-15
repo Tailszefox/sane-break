@@ -8,7 +8,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET
 
 project(
   sane-break
-  VERSION 0.10.7
+  VERSION 0.10.8
   LANGUAGES C CXX
 )
 
@@ -40,5 +40,7 @@ option(TESTING "Build with testing" OFF)
 if(TESTING)
   add_subdirectory(test)
 endif()
+
+option(SANE_APP_STORE "Build for sandboxed App Store" OFF)
 
 configure_file(config.h.cmake config.h)

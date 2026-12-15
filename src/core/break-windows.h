@@ -4,11 +4,11 @@
 
 #pragma once
 
+#include <QColor>
 #include <QFlags>
-#include <QList>
-#include <QMainWindow>
+#include <QJsonObject>
 #include <QObject>
-#include <QScreen>
+#include <QString>
 #include <optional>
 
 #include "core/flags.h"
@@ -34,13 +34,21 @@ struct BreakWindowMessage {
 };
 
 struct BreakWindowData {
-  int totalSeconds;
+  BreakType type = BreakType::Small;
+  int totalSeconds = 0;
   bool isPostponed = false;
   int flashAnimationDuration = 0;
   std::optional<int> secondsFromBreakEndToNextBigBreak;
   BreakWindowMessage message;
   BreakWindowTheme theme;
   BreakWindowShow show;
+
+  static BreakWindowData create(
+      BreakType type, SanePreferences* preferences, int breakDuration,
+      bool isPostponed = false,
+      std::optional<int> secondsFromBreakEndToNextBigBreak = std::nullopt);
+  QJsonObject toCustomizationJson() const;
+  void applyCustomizationJson(const QJsonObject& json);
 };
 
 class AbstractBreakWindows : public QObject {
@@ -54,9 +62,13 @@ class AbstractBreakWindows : public QObject {
   Q_DECLARE_FLAGS(Buttons, Button)
   using QObject::QObject;
   ~AbstractBreakWindows() = default;
-  virtual void create(
-      BreakType, SanePreferences*, int breakDuration, bool isPostponed = false,
-      std::optional<int> secondsFromBreakEndToNextBigBreak = std::nullopt) = 0;
+  virtual void create(BreakWindowData data) = 0;
+  void create(BreakType type, SanePreferences* preferences, int breakDuration,
+              bool isPostponed = false,
+              std::optional<int> secondsFromBreakEndToNextBigBreak = std::nullopt) {
+    create(BreakWindowData::create(type, preferences, breakDuration, isPostponed,
+                                   secondsFromBreakEndToNextBigBreak));
+  }
   virtual void destroy() = 0;
   virtual void setTime(int remainingTime) = 0;
   virtual void showFullScreen() = 0;

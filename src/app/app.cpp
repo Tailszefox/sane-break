@@ -29,6 +29,7 @@
 #include "core/preferences.h"
 #include "focus-window.h"
 #include "idle/factory.h"
+#include "lib/hook-runner.h"
 #include "lib/media-control.h"
 #include "lib/screen-lock.h"
 #include "lib/system-monitor.h"
@@ -123,6 +124,16 @@ void SaneBreakApp::doLockScreen() { lockScreen(); }
 
 void SaneBreakApp::doPauseMedia() { pauseAllMedia(); }
 
+void SaneBreakApp::doRunHook(const QString& event, const QMap<QString, QString>& env) {
+  runHookScript(preferences->hookScript->get(), event, env);
+}
+
+QJsonObject SaneBreakApp::doRunCustomizeHook(const QString& event,
+                                             const QJsonObject& input,
+                                             const QMap<QString, QString>& env) {
+  return runCustomizeHookScript(preferences->hookScript->get(), event, input, env);
+}
+
 static void showAndActivate(QWidget* window) {
   window->show();
   window->raise();
@@ -157,20 +168,29 @@ void SaneBreakApp::openFocusWindow(std::optional<int> presetMinutes) {
 }
 
 void SaneBreakApp::openPostponeWindow(std::optional<int> presetMinutes) {
-  if (data->focus().isActive()) {
-    QMessageBox msgBox;
-    msgBox.setText(tr("Cannot postpone during focus mode."));
-    msgBox.setInformativeText(tr("End focus mode first if you want to postpone."));
-    msgBox.setIcon(QMessageBox::Icon::Warning);
-    msgBox.addButton(QMessageBox::Ok)->setText(tr("OK"));
-    msgBox.exec();
-    return;
+  switch (canPostpone()) {
+    case CommandError::PostponeDuringFocus: {
+      QMessageBox msgBox;
+      msgBox.setText(tr("Cannot postpone during focus mode."));
+      msgBox.setInformativeText(tr("End focus mode first if you want to postpone."));
+      msgBox.setIcon(QMessageBox::Icon::Warning);
+      msgBox.addButton(QMessageBox::Ok)->setText(tr("OK"));
+      msgBox.exec();
+      return;
+    }
+    case CommandError::PostponeDuringMeeting:
+      return;
+    case CommandError::None:
+      break;
+    default:
+      return;
   }
   if (!postponeWindow) {
-    postponeWindow = new PostponeWindow(preferences, db);
+    postponeWindow = new PostponeWindow(preferences);
     connect(postponeWindow, &PostponeWindow::postponeRequested, this,
             &SaneBreakApp::postpone);
   }
+  deferForceBreak();
   postponeWindow->setMinutes(presetMinutes.value_or(0));
   showAndActivate(postponeWindow);
 }
@@ -178,7 +198,7 @@ void SaneBreakApp::openPostponeWindow(std::optional<int> presetMinutes) {
 void SaneBreakApp::openMeetingWindow(std::optional<int> presetMinutes) {
   if (m_currentState->getID() == AppState::Meeting) return;
   if (!meetingWindow) {
-    meetingWindow = new MeetingWindow(preferences, db);
+    meetingWindow = new MeetingWindow(preferences);
     connect(meetingWindow, &MeetingWindow::meetingRequested, this,
             [this](QTime endTime, QString reason) {
               QDateTime now = QDateTime::currentDateTime();
@@ -188,6 +208,7 @@ void SaneBreakApp::openMeetingWindow(std::optional<int> presetMinutes) {
               if (seconds > 0) startMeeting(seconds, reason);
             });
   }
+  deferForceBreak();
   int minutes = presetMinutes.value_or(30);
   QTime endTime = QTime::currentTime().addSecs(minutes * 60);
   meetingWindow->setEndTime(endTime);

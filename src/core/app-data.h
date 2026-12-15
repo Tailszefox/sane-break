@@ -30,6 +30,32 @@ struct PostponeData {
   void reset();
 };
 
+struct PostponeImpact {
+  int breakExtensionSeconds = 0;
+  int nextSessionShrinkSeconds = 0;
+};
+
+namespace PostponeRules {
+int maxPostponeMinutes(SanePreferences* preferences);
+PostponeImpact calculateImpact(const BreakConfig& config, int postponedSeconds,
+                               int extendBreakPercent, int shrinkNextPercent);
+PostponeImpact calculateImpact(SanePreferences* preferences, int postponedSeconds);
+}  // namespace PostponeRules
+
+class BreakCycleCounter {
+ public:
+  int smallBreaksBeforeBigBreak(const BreakConfig& config) const;
+  BreakType breakType(const BreakConfig& config) const;
+
+  void reset();
+  void makeNextBreakBig(const BreakConfig& config);
+  void makeNextBreakLastSmallBeforeBig(const BreakConfig& config);
+  void recordCompletedBreak(BreakType completedBreakType);
+
+ private:
+  int m_completedSmallBreaks = 0;
+};
+
 class BreakScheduleState {
  public:
   void setOnChanged(std::function<void()> onChanged);
@@ -48,22 +74,15 @@ class BreakScheduleState {
   void earlyBreak();
   bool isBreakExtendedByPostpone() const;
 
-  int smallBreaksBeforeBigBreak(const BreakConfig& config) const;
-  BreakType breakType(const BreakConfig& config) const;
-  int breakDuration(const BreakConfig& config, int postponeExtendBreakPercent) const;
-
-  void resetCycle(bool notify = true);
-  void makeNextBreakBig(const BreakConfig& config, bool notify = true);
-  void makeNextBreakLastSmallBeforeBig(const BreakConfig& config, bool notify = true);
-  void recordCompletedBreak(BreakType completedBreakType, bool notify = true);
-
+  const BreakCycleCounter& cycle() const;
   const PostponeData& postponeData() const;
 
  protected:
+  friend class AppData;
   void notifyChanged();
 
   std::function<void()> m_onChanged;
-  int m_completedSmallBreaks = 0;
+  BreakCycleCounter m_cycle;
   int m_secondsToNextBreak = 0;
   PostponeData m_postponeData;
 };
@@ -130,15 +149,11 @@ class FocusState {
   void setCyclesRemaining(int cycles);
   void setSpanId(int id);
 
-  int smallBreaksBeforeBigBreak(const BreakConfig& config) const;
-  BreakType breakType(const BreakConfig& config) const;
-  void resetCycle(bool notify = true);
-  void makeNextBreakBig(const BreakConfig& config, bool notify = true);
-  void makeNextBreakLastSmallBeforeBig(const BreakConfig& config, bool notify = true);
-  void recordCompletedBreak(BreakType completedBreakType, bool notify = true);
+  const BreakCycleCounter& cycle() const;
   bool advanceAfterCompletedBreak(bool notify = true);
 
  protected:
+  friend class AppData;
   void clear();
   void notifyChanged();
 
@@ -148,7 +163,7 @@ class FocusState {
   int m_cyclesRemaining = 0;
   int m_totalCycles = 0;
   int m_spanId = -1;
-  int m_completedSmallBreaks = 0;
+  BreakCycleCounter m_cycle;
 };
 
 struct BreakCompletion {
@@ -221,7 +236,9 @@ class AppData : public QObject {
   void changed();
 
  protected:
-  int adjustedNextSessionSeconds(int baseSeconds) const;
+  int adjustedNextSessionSeconds(const BreakConfig& config) const;
+  BreakCycleCounter& activeCycle();
+  const BreakCycleCounter& activeCycle() const;
 
   BreakScheduleState m_schedule;
   PauseState m_pause;
@@ -246,6 +263,7 @@ class BreaksData {
   bool isForceBreak();
   void tickSecondsToForceBreak();
   void resetSecondsToForceBreak();
+  void deferForceBreak(int minSeconds = 30);
 
   int remainingSeconds();
   void tickRemainingTime();
@@ -259,4 +277,5 @@ class BreaksData {
   int m_secondsToForceBreak;
   int m_remainingSeconds;
   int m_numberForceBreakExits = 0;
+  bool m_hasDeferredForceBreak = false;
 };

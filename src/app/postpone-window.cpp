@@ -18,18 +18,15 @@
 #include <Qt>
 #include <algorithm>
 
-#include "core/db.h"
+#include "core/app-data.h"
 #include "core/preferences.h"
 #include "ui_postpone-window.h"
 
-PostponeWindow::PostponeWindow(SanePreferences* preferences, BreakDatabase* db,
-                               QWidget* parent)
-    : QDialog(parent), ui(new Ui::PostponeUI), preferences(preferences), db(db) {
+PostponeWindow::PostponeWindow(SanePreferences* preferences, QWidget* parent)
+    : QDialog(parent), ui(new Ui::PostponeUI), preferences(preferences) {
   ui->setupUi(this);
   setAttribute(Qt::WA_DeleteOnClose);
-  ui->postponeMinutes->setMaximum(preferences->smallEvery->get() *
-                                  preferences->postponeMaxMinutePercent->get() / 60 /
-                                  100);
+  ui->postponeMinutes->setMaximum(PostponeRules::maxPostponeMinutes(preferences));
   // The shrink is off by default here: postponing moves the whole schedule forward, so
   // the line promising a shorter next session only makes sense if it is turned back on.
   bool shrinksNextSession = preferences->postponeShrinkNextPercent->get() > 0;
@@ -49,17 +46,11 @@ void PostponeWindow::setMinutes(int minutes) { ui->postponeMinutes->setValue(min
 void PostponeWindow::onMinutesUpdate(int minutes) {
   ui->postponeButton->setEnabled(minutes > 0);
   ui->totalMinutesLabel->setArgs({minutes});
+  PostponeImpact impact = PostponeRules::calculateImpact(preferences, minutes * 60);
   // The next work session cannot shrink past zero, so do not promise more than that
   // for postponements longer than a work session.
-  int shrinkNextMinutes =
-      std::min(minutes * preferences->postponeShrinkNextPercent->get() / 100,
-               preferences->smallEvery->get() / 60);
+  int shrinkNextMinutes = std::min(impact.nextSessionShrinkSeconds / 60,
+                                   preferences->smallEvery->get() / 60);
   ui->nextSessionLabel->setArgs({shrinkNextMinutes});
-  int breakForReference = preferences->bigBreakEnabled->get()
-                              ? preferences->bigFor->get()
-                              : preferences->smallFor->get();
-  int breakExtensionSeconds = preferences->postponeExtendBreakPercent->get() * minutes *
-                              60 * breakForReference / preferences->smallEvery->get() /
-                              100;
-  ui->breakExtensionLabel->setArgs({breakExtensionSeconds});
+  ui->breakExtensionLabel->setArgs({impact.breakExtensionSeconds});
 }

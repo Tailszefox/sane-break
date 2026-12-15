@@ -26,10 +26,11 @@
 #include "core/timer.h"
 #include "gmock/gmock.h"
 
-inline SanePreferences* tempPreferences() {
+inline SanePreferences* tempPreferences(QObject* parent = nullptr) {
   QTemporaryFile tempFile;
   (void)tempFile.open();
-  return new SanePreferences(new QSettings(tempFile.fileName(), QSettings::IniFormat));
+  return new SanePreferences(new QSettings(tempFile.fileName(), QSettings::IniFormat),
+                             parent);
 }
 
 class DummyIdleTime : public SystemIdleTime {
@@ -79,8 +80,8 @@ class DummyBreakWindows : public AbstractBreakWindows {
   Q_OBJECT
  public:
   using AbstractBreakWindows::AbstractBreakWindows;
-  MOCK_METHOD(void, create,
-              (BreakType, SanePreferences*, int, bool, std::optional<int>), (override));
+  using AbstractBreakWindows::create;
+  MOCK_METHOD(void, create, (BreakWindowData), (override));
   MOCK_METHOD(void, destroy, (), ());
   MOCK_METHOD(void, setTime, (int), ());
   MOCK_METHOD(void, showFullScreen, (), ());
@@ -138,6 +139,11 @@ class DummyApp : public AbstractApp {
   };
   MOCK_METHOD(void, doLockScreen, (), (override));
   MOCK_METHOD(void, doPauseMedia, (), (override));
+  MOCK_METHOD(void, doRunHook, (const QString&, (const QMap<QString, QString>&)),
+              (override));
+  MOCK_METHOD(QJsonObject, doRunCustomizeHook,
+              (const QString&, const QJsonObject&, (const QMap<QString, QString>&)),
+              (override));
   AppState::StateID currentState() { return m_currentState->getID(); }
   void advance(int secs) {
     QVERIFY2(m_countDownTimer->isActive(),
@@ -160,7 +166,7 @@ class DummyApp : public AbstractApp {
     auto db = QSqlDatabase::addDatabase("QSQLITE");
     db.setDatabaseName(":memory:");
     auto preferences = tempPreferences();
-    return {
+    DummyAppDependencies deps = {
         .preferences = preferences,
         .db = new BreakDatabase(db, parent),
         .countDownTimer = new AbstractTimer(parent),
@@ -170,5 +176,9 @@ class DummyApp : public AbstractApp {
         .breakWindows = new testing::NiceMock<DummyBreakWindows>(parent),
         .meetingPrompt = new testing::NiceMock<DummyMeetingPrompt>(parent, preferences),
     };
+    // Parent preferences last so QObject's FIFO child deletion destroys dependents
+    // first.
+    if (parent) preferences->setParent(parent);
+    return deps;
   };
 };
